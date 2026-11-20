@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Admin</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<main class="one"><div class="card tabs" id="tabs"></div>
+<div class="pane" id="p-ov"><div class="stats" id="stats"></div><div class="card" style="margin-top:12px"><div id="c1"></div></div><div class="card"><div id="c2"></div></div><div class="card"><div id="c3"></div></div><div class="card"><div id="c4"></div></div><div class="card"><h3>Alerts</h3><div id="al"></div></div></div>
+<div class="pane card" id="p-ap" hidden><h3>Registrations waiting for approval</h3><p class="meta">Only people who verified their email can be approved. Approving creates their anonymous username.</p><div class="scroll"><table id="t-ap"></table></div></div>
+<div class="pane card" id="p-us" hidden><h3>All users</h3><div class="scroll"><table id="t-us"></table></div></div>
+<div class="pane card" id="p-de" hidden><h3>Departments</h3><p class="meta">Reports about an asset with no manager go to its department head.</p><div class="scroll"><table id="t-de"></table></div><h4>Add department</h4><div class="row"><input id="dn" placeholder="Name"><input id="dd" placeholder="Description"><button onclick="addDept()">Add</button></div></div>
+<div class="pane card" id="p-vi" hidden><h3>Violations (the real identity is visible to admins and moderators)</h3><div class="scroll"><table id="t-vi"></table></div></div>
+<div class="pane card" id="p-cl" hidden><h3>Clearance requests</h3><div class="scroll"><table id="t-cl"></table></div></div>
+<div class="pane card" id="p-au" hidden><h3>Audit log</h3><div class="scroll"><table id="t-au"></table></div></div>
+<div class="pane card" id="p-ex" hidden><h3>Export data (CSV)</h3><p class="meta">The reports export never includes who reported.</p><div class="row" id="exb"></div></div></main>
+<script src="app.js"></script>
+<script>
+if(!initNav('admin.html'))throw 0;
+if(!isMgr()){document.querySelector('main').innerHTML='<div class="card">Only admins, custodians and moderators can open this page. <a href="index.html">Go back</a></div>';throw 0}
+const isAdmin=has('admin'),isMod=has('admin','moderator');
+const ALL=[['ov','bar','Overview',1],['ap','ucheck','Approvals',isMod],['us','users','Users',isMod],['de','building','Departments',isAdmin],['vi','ban','Violations',isMod],['cl','clip','Clearance',has('admin','custodian')],['au','list','Audit log',isMod],['ex','download','Export',1]].filter(t=>t[3]);
+$('#tabs').innerHTML=ALL.map(t=>`<button data-t="${t[0]}">${ic(t[1],14)} ${t[2]}</button>`).join('')+' <a class="btn ghost sm" href="reports.html">Open reports</a> <a class="btn ghost sm" href="labels.html">QR labels</a>';
+$$('#tabs button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+const L={ov:loadOv,ap:loadAp,us:loadUs,de:loadDe,vi:loadVi,cl:loadCl,au:loadAu,ex:loadEx};
+let curTab='ov';
+function show(t){curTab=t;$$('#tabs button').forEach(b=>b.className=b.dataset.t===t?'active':'ghost');$$('.pane').forEach(p=>p.hidden=p.id!=='p-'+t);run(L[t])}
+const act=(url,method,body,done)=>run(async()=>{const d=await api(url,{method,body});toast(d.message||'Done');done()});
+const bars=(el,title,rows)=>{const m=Math.max(1,...rows.map(r=>+r.n));$(el).innerHTML=`<b>${title}</b>`+(rows.map(r=>`<div class="bar"><span>${esc(String(r.label??'-').replace(/_/g,' '))}</span><div><i style="width:${r.n/m*100}%"></i></div><b>${r.n}</b></div>`).join('')||'<div class="meta">No data yet</div>')};
+async function loadOv(){
+  const [s,c,a]=await Promise.all([api('/api/admin/stats'),api('/api/admin/charts'),api('/api/alerts')]);
+  $('#stats').innerHTML=[['Users',s.users],['Awaiting approval',s.pending],['Assets',s.assets],['Open reports',s.open_reports],['Urgent reports',s.urgent_reports],['Open violations',s.violations],['Banned',s.banned]].map(([k,v])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('');
+  bars('#c1','Assets by status',c.assets);bars('#c2','Reports by status',c.reports);bars('#c3','Reports by category',c.categories);bars('#c4','Top rated assets and services (average stars)',c.ratings);
+  $('#al').innerHTML=[...a.maintenance.map(x=>`${ic('tool',14)} Maintenance due: <b>${esc(x.name)}</b>`),...a.lowStock.map(x=>`${ic('trend',14)} Low stock: <b>${esc(x.name)}</b> (${x.qty})`),...a.overdue.map(x=>`${ic('clock',14)} Overdue: <b>${esc(x.name)}</b> - ${esc(x.full_name)}`)].map(t=>`<div>${t}</div>`).join('')||'<div class="meta">All clear</div>';
+}
+const setU=(id,body)=>act('/api/admin/users/'+id,'PATCH',body,()=>show(curTab));
+const ROLES=['student','faculty','staff','custodian','moderator','admin'];
+const roleSel=x=>`<select onchange="roleChange(${x.id},this)">${ROLES.map(r=>`<option ${r===x.role?'selected':''}>${r}</option>`).join('')}</select>`;
+const roleChange=(id,el)=>{if(confirm('Change this account to the role "'+el.value+'"? This changes what they can see and do.'))setU(id,{role:el.value});else show(curTab)};
+async function loadAp(){const u=(await api('/api/admin/users')).filter(x=>x.status==='pending');
+  tbl('#t-ap',[['ID number',x=>esc(x.id_number)],['Name',x=>esc(x.full_name)],['Email',x=>esc(x.email)+' '+(x.email_verified?chip('verified','s-approved'):chip('not verified','s-pending'))],['Role',x=>isAdmin?roleSel(x):badge(x.role)],['Dept',x=>esc(x.department)],['Applied',x=>fmt(x.created_at)],
+   ['',x=>`<button class="sm" ${x.email_verified?'':'disabled title="Email not verified yet"'} onclick="setU(${x.id},{status:'approved'})">Approve</button> <button class="sm danger" onclick="setU(${x.id},{status:'rejected'})">Reject</button>`]],u,'No pending registrations')}
+async function loadUs(){const u=await api('/api/admin/users');
+  tbl('#t-us',[['ID number',x=>esc(x.id_number)],['Name',x=>esc(x.full_name)],['Email',x=>esc(x.email)],['Anonymous',x=>esc(x.anon_name||'-')],
+   ['Role',x=>isAdmin&&x.id!==user.id?roleSel(x):badge(x.role)],
+   ['Status',x=>chip(x.status,'s-'+(x.status==='banned'?'rejected':x.status))],
+   ['',x=>x.id===user.id?'':`${x.status==='banned'?`<button class="sm" onclick="setU(${x.id},{status:'approved'})">Unban</button>`:`<button class="sm danger" onclick="confirm('Ban this user?')&&setU(${x.id},{status:'banned'})">Ban</button>`} ${isAdmin?`<button class="sm ghost" onclick="act('/api/admin/users/${x.id}/send-reset','POST',{},()=>{})">Email reset link</button>`:''}`]],u)}
+async function loadDe(){const [d,s]=await Promise.all([api('/api/departments'),api('/api/admin/staff')]);
+  tbl('#t-de',[['Department',x=>`<b>${esc(x.name)}</b><div class="meta">${esc(x.description)}</div>`],['Head',x=>`<select onchange="act('/api/departments/${x.id}','PATCH',{head_id:this.value},()=>{})"><option value="">None</option>${s.map(m=>`<option value="${m.id}" ${m.id===x.head_id?'selected':''}>${esc(m.full_name)}</option>`).join('')}</select>`],['',x=>`<button class="sm danger" onclick="confirm('Delete this department?')&&act('/api/departments/${x.id}','DELETE',null,loadDe)">Delete</button>`]],d)}
+const addDept=()=>act('/api/departments','POST',{name:$('#dn').value,description:$('#dd').value},loadDe);
+async function loadVi(){const v=await api('/api/admin/violations');
+  tbl('#t-vi',[['ID number',x=>`<b>${esc(x.id_number)}</b>`],['Real name',x=>esc(x.full_name)+' '+badge(x.role)],['Anonymous',x=>esc(x.anon_name)],['Word',x=>`<b>${esc(x.word)}</b> <span class="meta">in ${esc(x.source)} · ${x.total} total</span><div class="meta">${esc(x.excerpt)}</div>`],['When',x=>fmt(x.created_at)],
+   ['',x=>`<button class="sm danger" onclick="penalize(${x.id})">Penalize</button> <button class="sm ghost" onclick="act('/api/admin/violations/${x.id}','PATCH',{status:'dismissed'},loadVi)">Dismiss</button>`]],v,'No open violations')}
+const penalize=id=>{const note=prompt('Penalty (e.g. warning, 3-day suspension):');if(note)act('/api/admin/violations/'+id,'PATCH',{status:'penalized',note,ban:confirm('Also ban this account? (OK = ban, Cancel = warning only)')},loadVi)};
+async function loadCl(){const c=await api('/api/admin/clearances');
+  tbl('#t-cl',[['Name',x=>esc(x.full_name)+' '+badge(x.role)],['ID',x=>esc(x.id_number)],['Requested',x=>fmt(x.created_at)],['',x=>`<button class="sm" onclick="act('/api/admin/clearances/${x.id}','PATCH',{action:'approve'},loadCl)">Approve</button> <button class="sm danger" onclick="act('/api/admin/clearances/${x.id}','PATCH',{action:'reject'},loadCl)">Reject</button>`]],c,'No pending clearances')}
+async function loadAu(){const a=await api('/api/admin/audit');tbl('#t-au',[['When',x=>fmt(x.created_at)],['Who',x=>esc(x.actor)],['Action',x=>esc(x.action)],['What',x=>esc(x.entity||'')+(x.entity_id?' #'+x.entity_id:'')],['Details',x=>esc(x.detail||'')]],a,'Nothing logged yet')}
+function loadEx(){$('#exb').innerHTML=['assets','reports','loans','bookings',...(isAdmin?['users']:[])].map(w=>`<button class="ghost" onclick="dl('${w}')">${ic('download',14)} ${w}</button>`).join('')}
+async function dl(w){const r=await fetch('/api/admin/export/'+w,{headers:{Authorization:'Bearer '+token}});if(!r.ok)return toast('Export failed');const u=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=u;a.download=w+'.csv';a.click()}
+show('ov');
+</script></body></html>

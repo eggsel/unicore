@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3cf"/><stop offset="1" stop-color="#d9efe1"/></linearGradient></defs>
+<rect width="600" height="400" fill="url(#b)"/><rect y="300" width="600" height="100" fill="#c8d6c9"/>
+<rect x="90" y="220" width="420" height="110" rx="10" fill="#1d3f99"/><rect x="80" y="205" width="440" height="24" rx="8" fill="#f7b500"/>
+<g fill="#fff" fill-opacity=".85"><rect x="120" y="250" width="70" height="60" rx="6"/><rect x="210" y="250" width="70" height="60" rx="6"/><rect x="300" y="250" width="70" height="60" rx="6"/><rect x="390" y="250" width="70" height="60" rx="6"/></g>
+<ellipse cx="300" cy="200" rx="46" ry="8" fill="#000" opacity=".12"/>
+<path d="M254 196a46 46 0 0 1 92 0z" fill="#168a3e"/><rect x="246" y="194" width="108" height="10" rx="5" fill="#0f6b2f"/><circle cx="300" cy="140" r="8" fill="#f7b500"/>
+<path d="M170 120l12 24 26 4-19 18 5 26-24-13-24 13 5-26-19-18 26-4z" fill="#f7b500" transform="translate(-18 -50) scale(.75)"/>
+<g fill="#168a3e"><circle cx="500" cy="120" r="36"/><rect x="494" y="150" width="12" height="60" fill="#0b4d22"/></g>
+</svg>

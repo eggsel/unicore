@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Reports</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<div class="hero"><div><h1>Reports</h1><p>Report a problem anonymously and follow it from submitted to resolved. Staff see your report, never your name.</p></div><span class="live"><i></i><span id="stamp">live</span></span></div>
+<main class="one">
+  <div class="stats" id="rstats"></div>
+  <div class="card filters" style="margin-top:14px" id="bar"></div>
+  <div id="rlist"></div>
+</main>
+<script src="app.js"></script>
+<script>
+if(!initNav('reports.html'))throw 0;
+const STATS=['submitted','in_review','in_progress','resolved','dismissed'],CATS=['damage','safety','cleanliness','equipment_fault','service','other'],PRIO=['low','medium','high','urgent'];
+const lab=s=>s.replace(/_/g,' ');
+const STAFFROLE=has('admin','moderator','custodian','faculty','staff'),MGR=isMgr();
+let reps=[],sig='',F={q:'',status:'',category:'',priority:'',scope:''},view='list',assets=[],staff=[];
+const opts=(arr,sel,blank)=>(blank?`<option value="">${blank}</option>`:'')+arr.map(x=>`<option value="${esc(x[0])}" ${String(x[0])===String(sel)?'selected':''}>${esc(x[1])}</option>`).join('');
+function bar(){
+  $('#bar').innerHTML=`<input id="fq" placeholder="Search reports" value="${esc(F.q)}" style="flex:1">
+   <select id="fs">${opts(STATS.map(s=>[s,lab(s)]),F.status,'All statuses')}</select><select id="fc">${opts(CATS.map(s=>[s,lab(s)]),F.category,'All categories')}</select><select id="fp">${opts(PRIO.map(s=>[s,s]),F.priority,'All priorities')}</select>
+   <select id="fo">${opts([['mine','My reports'],...(STAFFROLE?[['assigned','Assigned to me']]:[])],F.scope,STAFFROLE?'All I can see':'All my reports')}</select>
+   <button class="ghost" onclick="view=view==='list'?'board':'list';render();bar()">${ic('list',15)} ${view==='list'?'Board view':'List view'}</button>
+   <button onclick="newReport()">${ic('plus',15)} New report</button>`;
+  $('#fq').oninput=e=>{F.q=e.target.value;render()};
+  for(const [id,k] of [['fs','status'],['fc','category'],['fp','priority'],['fo','scope']])$('#'+id).onchange=e=>{F[k]=e.target.value;render()};
+}
+const vis=()=>reps.filter(r=>(!F.status||r.status===F.status)&&(!F.category||r.category===F.category)&&(!F.priority||r.priority===F.priority)&&(F.scope!=='mine'||r.mine)&&(F.scope!=='assigned'||r.assigned_to===user.id)&&(!F.q||(r.ref+' '+r.title+' '+(r.asset_name||'')).toLowerCase().includes(F.q.toLowerCase())));
+function render(){
+  $('#rstats').innerHTML=STATS.map(s=>`<div class="stat click ${F.status===s?'on':''}" onclick="F.status=F.status==='${s}'?'':'${s}';bar();render()"><b>${reps.filter(r=>r.status===s).length}</b>${lab(s)}</div>`).join('');
+  const l=vis();
+  if(view==='board')$('#rlist').innerHTML=`<div class="board" style="margin-top:14px">${STATS.map(s=>`<div class="col"><h4>${lab(s)} (${l.filter(r=>r.status===s).length})</h4>${l.filter(r=>r.status===s).map(r=>`<div class="tk" onclick="openReport(${r.id})"><div class="meta">${r.ref}</div><b>${esc(r.title)}</b><div class="meta">${esc(r.asset_name||'No asset')}</div><div>${chip(r.priority,'p-'+r.priority)} ${chip(r.category,'cat')}</div></div>`).join('')}</div>`).join('')}</div>`;
+  else{$('#rlist').innerHTML='<div class="card scroll" style="margin-top:14px"><table id="rt"></table></div>';
+    tbl('#rt',[['Ref',r=>`<b>${r.ref}</b>`],['Report',r=>`<a href="#" onclick="event.preventDefault();openReport(${r.id})"><b>${esc(r.title)}</b></a><div class="meta">${esc(r.asset_name||'No asset')} · ${r.mine?'You':esc(r.reporter)}</div>`],['Category',r=>chip(r.category,'cat')],['Priority',r=>chip(r.priority,'p-'+r.priority)],['Status',r=>chip(r.status,'s-'+r.status)],['Handler',r=>esc(r.assigned_name||'Unassigned')],['Updated',r=>fmt(r.updated_at)]],l,'No reports match.')}
+}
+async function refresh(){const q=new URLSearchParams();const r=await api('/api/reports?'+q),s=JSON.stringify(r);if(s!==sig){reps=r;sig=s;if(!(document.activeElement&&document.activeElement.id==='fq')||true)render()}$('#stamp').textContent='Live · updated '+new Date().toLocaleTimeString()}
+function newReport(aid){
+  modal(`<h3>New report</h3><div class="meta">${ic('lock',13)} Your identity stays anonymous. Staff only see an alias.</div>
+   <input id="nt" placeholder="What is the problem?"><select id="nc">${opts(CATS.map(c=>[c,lab(c)]))}</select><select id="np">${opts(PRIO.map(c=>[c,c+' priority']),'medium')}</select>
+   <select id="na">${opts(assets.map(a=>[a.id,a.name+' ('+a.code+')']),aid||'','Related asset or facility (optional)')}</select>
+   <textarea id="nd" rows="4" placeholder="Describe what happened, where and when"></textarea>
+   <label class="meta">Photos or videos (up to 4)</label><input id="nf" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime" multiple><button onclick="sendReport()">Submit report</button>`,true)}
+const sendReport=()=>run(async()=>{if(!$('#nt').value.trim())throw new Error('Please write what the problem is');const media=await upload($('#nf').files);const d=await api('/api/reports',{method:'POST',body:{title:$('#nt').value,category:$('#nc').value,priority:$('#np').value,asset_id:$('#na').value,description:$('#nd').value,media}});
+  toast(d.message);$('#md').close();await refresh();openReport(d.id)});
+async function openReport(id){
+  const r=await api('/api/reports/'+id);
+  modal(`<div class="row" style="justify-content:space-between"><h3 style="margin:0">${r.ref} · ${esc(r.title)}</h3><span>${chip(r.priority,'p-'+r.priority)} ${chip(r.status,'s-'+r.status)}</span></div>
+   <div class="meta">${chip(r.category,'cat')} ${r.asset_name?`${ic('pin',12)} ${esc(r.asset_name)} (${esc(r.asset_code)})`:'No asset'} · ${esc(r.department_name||'No department')} · Reporter: ${esc(r.reporter)} · Handler: ${esc(r.assigned_name||'Unassigned')} · ${fmt(r.created_at)}</div>
+   <p>${esc(r.description||'No description').replace(/\n/g,'<br>')}</p>
+   <div class="gal">${r.media.map(m=>m.type==='photo'?`<a href="${esc(m.url)}" target="_blank"><img src="${esc(m.url)}" alt="evidence"></a>`:`<video src="${esc(m.url)}" controls></video>`).join('')}</div>
+   ${r.can_handle?`<div class="card row" style="margin-top:10px"><b>Manage</b><select onchange="patch(${r.id},{status:this.value})">${opts(STATS.map(s=>[s,lab(s)]),r.status)}</select><select onchange="patch(${r.id},{priority:this.value})">${opts(PRIO.map(s=>[s,s+' priority']),r.priority)}</select>
+     ${MGR?`<select onchange="patch(${r.id},{assigned_to:this.value})">${opts(staff.map(s=>[s.id,s.full_name+' ('+s.role+')']),r.assigned_to||'','Unassigned')}</select>`:''}${has('admin')?`<button class="sm danger" onclick="delReport(${r.id})">${ic('trash',13)}</button>`:''}</div>`:''}
+   <h4 style="margin-bottom:0">Timeline</h4><ul class="timeline">${r.updates.map(u=>`<li class="${u.internal?'int':''}"><b>${esc(u.author)}</b> ${u.internal?chip('internal note','st-warn'):''} <span class="meta">${fmt(u.created_at)}</span><div>${esc(u.message).replace(/\n/g,'<br>')}</div></li>`).join('')}</ul>
+   <textarea id="rm" rows="2" placeholder="${r.can_handle?'Reply to the reporter or add an internal note':'Add more information'}"></textarea>
+   <div class="row">${r.can_handle?'<label class="meta"><input type="checkbox" id="ri" style="width:auto"> Internal note (reporter cannot see it)</label>':''}<button class="sm" onclick="reply(${r.id})">Send</button></div>`,true);
+}
+const patch=(id,b)=>run(async()=>{await api('/api/reports/'+id,{method:'PATCH',body:b});toast('Updated');await refresh();openReport(id)});
+const reply=id=>run(async()=>{await api(`/api/reports/${id}/updates`,{method:'POST',body:{message:$('#rm').value,internal:!!($('#ri')&&$('#ri').checked)}});await refresh();openReport(id)});
+const delReport=id=>confirm('Delete this report permanently?')&&run(async()=>{await api('/api/reports/'+id,{method:'DELETE'});$('#md').close();refresh()});
+(async()=>{assets=await api('/api/assets');if(MGR)staff=await api('/api/admin/staff').catch(()=>[]);bar();await refresh();setInterval(()=>{if(!document.hidden&&!($('#md')&&$('#md').open))refresh().catch(()=>{})},8000);
+  if(qs('open'))openReport(+qs('open'));else if(qs('asset'))newReport(+qs('asset'))})();
+</script></body></html>

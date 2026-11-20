@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Requests</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<div class="hero"><div><h1>My requests and operations</h1><p>Your loans and bookings with QR proof, supplies, and the manager desk for staff.</p></div></div>
+<main class="one"><div class="card tabs" id="tabs"></div>
+<div class="pane" id="p-my"><div class="card"><h3>My equipment loans</h3><div class="scroll"><table id="myl"></table></div></div><div class="card"><h3>My bookings</h3><div class="scroll"><table id="myb"></table></div></div>
+<div class="card"><h3>Digital clearance</h3><div id="clr"></div></div></div>
+<div class="pane card" id="p-sup" hidden><div class="scroll"><table id="sup"></table></div><div id="supadd"></div></div>
+<div class="pane" id="p-desk" hidden><div class="card"><h3>Alerts</h3><div id="alerts"></div></div>
+<div class="card"><h3>Equipment requests</h3><div class="scroll"><table id="dl"></table></div></div><div class="card"><h3>Booking requests</h3><div class="scroll"><table id="db"></table></div></div>
+<div class="card"><h3>Maintenance</h3><div class="scroll"><table id="dm"></table></div></div></div></main>
+<script src="app.js"></script>
+<script>
+if(!initNav('requests.html'))throw 0;
+const FULL=isMgr(),TABS=[['my','My requests'],['sup','Supplies'],...(isStaff()?[['desk','Manager desk']]:[])];
+$('#tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
+$$('#tabs button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+function show(t){$$('#tabs button').forEach(b=>b.className=b.dataset.t===t?'active':'ghost');$$('.pane').forEach(p=>p.hidden=p.id!=='p-'+t);({my:loadMy,sup:loadSup,desk:loadDesk})[t]()}
+const act=(url,method,body,done)=>run(async()=>{const d=await api(url,{method,body});toast(d.message||'Done');done()});
+const qrBtn=(k,id)=>`<button class="sm ghost" onclick="run(()=>qrModal('${k}',${id}))">${ic('qr',13)} QR</button>`;
+async function loadMy(){
+  const [l,b,c]=await Promise.all([api('/api/loans'),api('/api/bookings'),api('/api/clearance')]);
+  tbl('#myl',[['Item',x=>esc(x.asset_name)],['Code',x=>`<b>${x.code}</b>`],['Due',x=>(x.due_date||'').slice(0,10)],['Status',x=>chip(x.status,'s-'+x.status)+(x.overdue?' '+chip('overdue','p-urgent'):'')],['Proof',x=>qrBtn('loans',x.id)+(x.status==='requested'?` <button class="sm danger" onclick="act('/api/loans/${x.id}','PATCH',{action:'cancel'},loadMy)">Cancel</button>`:'')]],l,'No loans yet. Borrow equipment from the Assets page.');
+  tbl('#myb',[['Resource',x=>esc(x.asset_name)],['Code',x=>`<b>${x.code}</b>`],['When',x=>fmt(x.start_time)+' → '+fmt(x.end_time)],['Status',x=>chip(x.status,'s-'+x.status)],['Proof',x=>qrBtn('bookings',x.id)+(['pending','approved'].includes(x.status)?` <button class="sm danger" onclick="act('/api/bookings/${x.id}','PATCH',{action:'cancel'},loadMy)">Cancel</button>`:'')]],b,'No bookings yet.');
+  $('#clr').innerHTML=(c.outstanding.length?`<p>Unreturned items: ${c.outstanding.map(o=>esc(o.name)).join(', ')}</p>`:'<p>No unreturned equipment.</p>')+c.requests.map(r=>`<div class="meta">${fmt(r.created_at)} ${chip(r.status,'s-'+r.status)}</div>`).join('')+'<button onclick="act(\'/api/clearance\',\'POST\',{},loadMy)">Request clearance</button>';
+}
+async function loadSup(){
+  const s=await api('/api/supplies');
+  tbl('#sup',[['Item',x=>esc(x.name)],['Stock',x=>`${x.qty} ${esc(x.unit)} <span class="meta">(min ${x.min_qty})</span>`],['Level',x=>`<div class="bar"><div><i style="width:${Math.min(100,x.qty/Math.max(1,x.min_qty*3)*100)}%;${x.low?'background:var(--bad)':''}"></i></div></div>${x.low?chip('low stock','p-urgent'):''}`],['Location',x=>esc(x.location)],
+   ...(isStaff()?[['Adjust',x=>`<button class="sm ghost" onclick="adj(${x.id},-1)">-1</button> <button class="sm ghost" onclick="adj(${x.id},1)">+1</button> <button class="sm ghost" onclick="adj(${x.id},10)">+10</button>`]]:[])],s);
+  $('#supadd').innerHTML=has('admin','custodian')?`<h3>Add supply</h3><div class="row"><input id="sn" placeholder="Name"><input id="sq" type="number" placeholder="Qty"><input id="sm" type="number" placeholder="Min qty"><input id="su" placeholder="Unit"><button onclick="addSup()">Add</button></div>`:'';
+}
+const adj=(id,d)=>act('/api/supplies/'+id,'PATCH',{delta:d},loadSup);
+const addSup=()=>act('/api/supplies','POST',{name:$('#sn').value,qty:$('#sq').value,min_qty:$('#sm').value,unit:$('#su').value},loadSup);
+async function loadDesk(){
+  const [al,l,b,a]=await Promise.all([api('/api/alerts'),api('/api/loans?desk=1'),api('/api/bookings?desk=1'),api('/api/assets')]);
+  $('#alerts').innerHTML=[...al.maintenance.map(x=>`${ic('tool',14)} Maintenance due: <b>${esc(x.name)}</b> (${(x.next_maintenance||'').slice(0,10)})`),...al.lowStock.map(x=>`${ic('trend',14)} Low stock: <b>${esc(x.name)}</b> ${x.qty}/${x.min_qty} ${esc(x.unit)}`),...al.overdue.map(x=>`${ic('clock',14)} Overdue: <b>${esc(x.name)}</b> — ${esc(x.full_name)}`)].map(t=>`<div>${t}</div>`).join('')||'<div class="meta">All clear</div>';
+  tbl('#dl',[['Item',x=>esc(x.asset_name)],['Borrower',x=>esc(x.borrower)+' <span class="meta">'+esc(x.id_number)+'</span>'],['Code',x=>x.code],['Due',x=>(x.due_date||'').slice(0,10)],['Status',x=>chip(x.status,'s-'+x.status)+(x.overdue?' '+chip('overdue','p-urgent'):'')],
+   ['',x=>x.status==='requested'?`<button class="sm" onclick="act('/api/loans/${x.id}','PATCH',{action:'issue'},loadDesk)">Issue</button> <button class="sm danger" onclick="act('/api/loans/${x.id}','PATCH',{action:'reject'},loadDesk)">Reject</button>`:x.status==='checked_out'?`<button class="sm" onclick="act('/api/loans/${x.id}','PATCH',{action:'return'},loadDesk)">Mark returned</button>`:'']],l,'No requests.');
+  tbl('#db',[['Resource',x=>esc(x.asset_name)],['By',x=>esc(x.booker)],['Code',x=>x.code],['When',x=>fmt(x.start_time)+' → '+fmt(x.end_time)],['Status',x=>chip(x.status,'s-'+x.status)],
+   ['',x=>x.status==='pending'?`<button class="sm" onclick="act('/api/bookings/${x.id}','PATCH',{action:'approve'},loadDesk)">Approve</button> <button class="sm danger" onclick="act('/api/bookings/${x.id}','PATCH',{action:'reject'},loadDesk)">Reject</button>`:x.status==='approved'?`<button class="sm" onclick="act('/api/bookings/${x.id}','PATCH',{action:'checkin'},loadDesk)">Check in (availed)</button>`:'']],b,'No bookings.');
+  const mine=a.filter(x=>x.type!=='service'&&(FULL||x.manager_id===user.id));
+  tbl('#dm',[['Asset',x=>esc(x.name)],['Status',x=>chip(x.status,'st-'+x.status.replace(/\W/g,''))],['Next due',x=>(x.next_maintenance||'—').toString().slice(0,10)],
+   ['',x=>x.status==='Under Maintenance'?`<button class="sm" onclick="act('/api/assets/${x.id}/maintenance','POST',{action:'complete'},loadDesk)">Complete</button>`:`<button class="sm ghost" onclick="startM(${x.id})">Start maintenance</button>`]],mine,'No assets assigned to you.');
+}
+const startM=id=>{const n=prompt('Maintenance note:');if(n===null)return;act('/api/assets/'+id+'/maintenance','POST',{action:'start',note:n},loadDesk)};
+show('my');
+</script></body></html>

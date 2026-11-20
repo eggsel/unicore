@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e8f5ec"/><stop offset="1" stop-color="#d6e4fa"/></linearGradient></defs>
+<rect width="600" height="400" fill="url(#b)"/><rect y="300" width="600" height="100" fill="#c3d1e6"/><rect y="296" width="600" height="10" fill="#8ea3c4"/>
+<g transform="translate(70 40)">
+<path d="M70 20h50v10h-8v90l60 120a16 16 0 0 1-14 24H32a16 16 0 0 1-14-24l60-120V30h-8z" fill="#fff" fill-opacity=".7" stroke="#1d3f99" stroke-width="5" stroke-linejoin="round"/>
+<path d="M45 200l45-90h0l45 90a10 10 0 0 1-9 14H54a10 10 0 0 1-9-14z" fill="#168a3e" fill-opacity=".8"/>
+<circle cx="90" cy="150" r="7" fill="#fff" opacity=".7"/><circle cx="108" cy="176" r="5" fill="#fff" opacity=".7"/>
+<g transform="translate(220 70)"><rect x="0" y="0" width="90" height="170" rx="14" fill="#fff" fill-opacity=".7" stroke="#1d3f99" stroke-width="5"/><rect x="5" y="70" width="80" height="95" rx="10" fill="#f7b500" fill-opacity=".85"/><path d="M0 28h28M0 52h20M0 76h28" stroke="#1d3f99" stroke-width="4"/></g>
+<g transform="translate(350 120)"><path d="M10 0h50l-10 40v90a30 30 0 0 1-30 0V40z" fill="#fff" fill-opacity=".7" stroke="#1d3f99" stroke-width="5" stroke-linejoin="round" transform="translate(15 0)"/><rect x="26" y="70" width="28" height="60" rx="8" fill="#3b7dd8" fill-opacity=".85" transform="translate(14 0)"/></g>
+</g></svg>

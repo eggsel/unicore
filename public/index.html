@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Assets</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<div class="hero"><div><h1>Find, borrow and book campus assets</h1><p>Live status of every facility, piece of equipment and service. See how many units are free, report a problem, scan a QR code or leave feedback.</p></div><span class="live"><i></i><span id="stamp">live</span></span></div>
+<main>
+  <div class="stats" id="stats"></div>
+  <div class="layout">
+    <section>
+      <div class="pills" id="pills"></div>
+      <div class="meta" id="count" style="margin:8px 0 12px"></div>
+      <div id="list"></div>
+      <h2 class="sec">Recent activity</h2>
+      <div class="feed" id="feed"></div>
+    </section>
+    <aside>
+      <div class="card"><div class="row" style="justify-content:space-between"><b style="font:700 18px Georgia,serif">Announcements</b><span id="annbtn"></span></div><div id="ann" style="margin-top:8px"></div></div>
+      <div class="card"><b style="font:700 18px Georgia,serif">Quick actions</b><div style="display:grid;gap:8px;margin-top:10px">
+        <a class="btn" href="reports.html">Report a problem</a><a class="btn yel" href="scan.html">Scan a QR code</a><a class="btn ghost" href="requests.html">My loans and bookings</a><a class="btn ghost" href="feedback.html">Rate a service</a></div>
+        <p class="meta">Reports are anonymous. Borrowing and bookings are recorded under your name.</p></div>
+      <div class="card" id="tools"></div>
+    </aside>
+  </div>
+</main>
+<script src="app.js"></script>
+<script>
+if(!initNav('index.html'))throw 0;
+const STAT=['Available','Reserved','Checked-Out','Pending','Under Maintenance','Decommissioned'],TYPES=['equipment','lab','room','facility','service'],BOOKABLE=['room','lab','facility','service'];
+const TL={equipment:'Equipment',lab:'Labs',room:'Rooms',facility:'Facilities',service:'Services'};
+let assets=[],sig='',F={q:qs('q')||'',type:'',dept:'',status:'',flag:''},depts=[],staff=[],pending=false,first=true;
+const MGR=isMgr(),CANADD=has('admin','custodian'),CANANN=has('admin','moderator','custodian','faculty','staff');
+const canEdit=a=>MGR||a.manager_id===user.id;
+const cls=s=>'st-'+s.replace(/\W/g,'');
+const opts=(arr,sel,blank)=>(blank?`<option value="">${blank}</option>`:'')+arr.map(x=>`<option value="${esc(x[0])}" ${String(x[0])===String(sel)?'selected':''}>${esc(x[1])}</option>`).join('');
+const filtered=()=>assets.filter(a=>(!F.type||a.type===F.type)&&(!F.dept||String(a.department_id)===F.dept)&&(!F.status||a.status===F.status)&&(F.flag!=='rated'||a.avg_rating>=4)&&(F.flag!=='due'||a.maintenance_due)&&(!F.q||(a.name+' '+a.code+' '+(a.location||'')+' '+(a.department_name||'')).toLowerCase().includes(F.q.toLowerCase())));
+const setP=(k,v)=>{F.type=F.status=F.flag='';if(k)F[k]=v;pills();render()};
+function pills(){
+  const P=[['All','',''],['Available now','status','Available'],...TYPES.map(t=>[TL[t],'type',t]),['Top rated','flag','rated'],['Maintenance due','flag','due']];
+  const on=(k,v)=>k?F[k]===v:!F.type&&!F.status&&!F.flag;
+  $('#pills').innerHTML=P.map(p=>`<button class="pill ${on(p[1],p[2])?'on':''}" onclick="setP('${p[1]}','${p[2]}')">${p[1]===''?ic('list',14)+' ':''}${p[0]}</button>`).join('')+
+   `<select id="fd">${opts(depts.map(d=>[d.id,d.name]),F.dept,'All departments')}</select>`;
+  $('#fd').onchange=e=>{F.dept=e.target.value;render()};
+}
+function tools(){$('#tools').innerHTML=(MGR||CANADD)?`<b style="font:700 18px Georgia,serif">Manage assets</b><div style="display:grid;gap:8px;margin-top:10px">${CANADD?'<button onclick="addAsset()">'+ic('plus',15)+' Add asset</button>':''}${MGR?'<a class="btn ghost" href="labels.html">'+ic('printer',15)+' Print QR labels</a><button class="ghost" onclick="exportCsv()">'+ic('download',15)+' Export CSV</button>':''}</div>`:'';$('#tools').hidden=!(MGR||CANADD);$('#annbtn').innerHTML=CANANN?`<button class="sm" onclick="annForm()">${ic('megaphone',13)} Post</button>`:''}
+// "6 of 10 available" for equipment (every loan or reservation holds one unit)
+function units(a){
+  if(a.type!=='equipment')return '';
+  const q=a.quantity||1,av=a.available_units??0,out=a.out_units||0,res=Math.max(0,(a.in_use||0)-out),blocked=['Under Maintenance','Decommissioned'].includes(a.status);
+  const note=blocked?esc(a.status):([out?out+' borrowed':'',res?res+' reserved':''].filter(Boolean).join(' · ')||(q>1?'all units free':''));
+  return `<div class="unitline"><b>${blocked?'Not available':av+' of '+q+' available'}</b><div class="ubar ${av&&!blocked?'':'none'}"><i style="width:${blocked?0:Math.round(av/q*100)}%"></i></div><span class="meta">${note}</span></div>`;
+}
+function render(){
+  $('#stats').innerHTML=STAT.map(s=>`<div class="stat click ${F.status===s?'on':''}" onclick="setP(F.status==='${s}'?'':'status','${s}')"><b>${assets.filter(a=>a.status===s).length}</b>${s}</div>`).join('');
+  const list=filtered();$('#count').textContent=`Showing ${list.length} of ${assets.length} assets`;
+  $('#list').innerHTML=list.map(a=>`<div class="lst" id="a${a.id}">
+    <div class="thumb">${imgTag(a,a.name)}${MGR?`<button class="edit" onclick="editAsset(${a.id})">${ic('edit',11)} Edit</button>`:''}</div>
+    <div class="lbody">
+     <div class="lhead"><h3><a href="feedback.html?asset=${a.id}">${esc(a.name)}</a> <span class="meta" style="font:12px sans-serif">${esc(a.code)}</span></h3><span class="chip ${cls(a.status)}">${a.status}</span></div>
+     <div>${stars(a.avg_rating)} <b>${a.avg_rating??'–'}</b> <span class="meta">(${a.rating_count} review${a.rating_count==1?'':'s'})</span></div>
+     ${units(a)}
+     <div class="tags"><span class="tag">${TL[a.type]||a.type}</span>${a.department_name?`<span class="tag">${esc(a.department_name)}</span>`:''}${a.maintenance_due?'<span class="tag" style="background:#fdecc8;color:#5a3b00">Maintenance due</span>':''}${a.open_reports?`<span class="tag" style="background:#e5dcfb;color:#2e1a66">${a.open_reports} open report${a.open_reports>1?'s':''}</span>`:''}</div>
+     <div class="ver">${a.manager_name?ic('check',16)+' Managed by '+esc(a.manager_name):'<span class="meta">No manager assigned</span>'}</div>
+     <div class="det">${ic('pin',14)} <b>${esc(a.location||'No location')}</b></div>
+     <div class="acts">
+      ${a.type==='equipment'&&a.status==='Available'&&a.available_units>0?`<button class="sm" onclick="borrow(${a.id})">Borrow</button>`:''}
+      ${BOOKABLE.includes(a.type)&&!['Under Maintenance','Decommissioned'].includes(a.status)?`<button class="sm" onclick="book(${a.id})">Book</button>`:''}
+      <a class="btn sm ghost" href="reports.html?asset=${a.id}">${ic('flag',13)} Report</a><a class="btn sm ghost" href="feedback.html?asset=${a.id}">${ic('star',13)} Feedback</a>
+      ${MGR?`<button class="sm ghost" onclick="editAsset(${a.id})">${ic('edit',13)} Edit</button>`:''}
+      ${canEdit(a)?`<button class="sm ghost" onclick="run(()=>qrModal('assets',${a.id}))">${ic('qr',13)} QR</button>`:''}
+      ${canEdit(a)?`<select onchange="setStatus(${a.id},this.value)" title="Update status">${STAT.map(s=>`<option ${s===a.status?'selected':''}>${s}</option>`).join('')}</select>`:''}
+      ${has('admin')?`<button class="sm danger" title="Remove asset" onclick="delAsset(${a.id})">${ic('trash',13)}</button>`:''}
+     </div></div></div>`).join('')||'<div class="card meta">No assets match your filters.</div>';
+}
+async function refresh(force){
+  const a=await api('/api/assets'),s=JSON.stringify(a);
+  if(force||s!==sig){assets=a;sig=s;
+    if(document.activeElement&&document.activeElement.tagName==='SELECT'&&$('#list').contains(document.activeElement))pending=true;else{render();pending=false}}
+  $('#stamp').textContent='Live · updated '+new Date().toLocaleTimeString();
+  if(first){first=false;const id=qs('asset'),d=qs('do');if(id&&d==='borrow')borrow(+id);if(id&&d==='book')book(+id)}
+}
+document.addEventListener('focusout',()=>{if(pending)setTimeout(()=>{if(!(document.activeElement&&document.activeElement.tagName==='SELECT')){render();pending=false}},150)});
+window.searchHook=v=>{F.q=v;render()};
+const setStatus=(id,s)=>run(async()=>{await api('/api/assets/'+id,{method:'PATCH',body:{status:s}});toast('Status updated');refresh(true)});
+const delAsset=id=>{const a=assets.find(x=>x.id===id);if(!a)return;
+  if(confirm('Remove '+a.name+'?\n\nIts loan, booking and feedback history is deleted too. To keep the history, set its status to Decommissioned instead.'))run(async()=>{toast((await api('/api/assets/'+id,{method:'DELETE'})).message);refresh(true)})};
+
+// ---------- add / edit form (admins, custodians and moderators) ----------
+const IMGOK=['image/jpeg','image/png','image/webp','image/gif'];
+function assetForm(a){
+  const t=a?a.type:'equipment',min=a&&a.in_use?`${a.in_use} unit(s) are reserved or borrowed right now, so the number cannot go below that.`:'How many identical items there are (e.g. 10 microscopes).';
+  return `<div class="fgrid">
+   <div class="full"><label for="f_name">Name</label><input id="f_name" value="${esc(a?a.name:'')}" placeholder="e.g. Compound Microscope"></div>
+   <div><label for="f_type">Type</label><select id="f_type" onchange="typeChange()">${opts(TYPES.map(x=>[x,TL[x]||x]),t)}</select></div>
+   <div id="f_qtyw"><label for="f_qty">Number of units</label><input id="f_qty" type="number" min="1" max="9999" value="${a?a.quantity:1}"></div>
+   <div class="full hint" id="f_qtyh">${min}</div>
+   <div class="full"><label for="f_code">Asset ID (printed on the QR label)</label>
+     ${a?(has('admin')?`<input id="f_code" value="${esc(a.code)}"><div class="hint">Changing the ID makes already-printed QR labels stop working. Reprint them after changing it.</div>`:`<input value="${esc(a.code)}" disabled>`)
+        :`<div class="row"><input id="f_code" placeholder="Leave blank to auto-generate" style="flex:1"><button type="button" class="ghost sm" onclick="genCode()">Generate ID</button></div>`}</div>
+   <div class="full"><label for="f_loc">Location</label><input id="f_loc" value="${esc(a?a.location||'':'')}" placeholder="e.g. Science Bldg, 2F"></div>
+   <div><label for="f_dept">Department</label><select id="f_dept">${opts(depts.map(d=>[d.id,d.name]),a?a.department_id:'','None')}</select></div>
+   <div><label for="f_mgr">Manager in charge</label><select id="f_mgr">${opts(staff.map(s=>[s.id,s.full_name+' ('+s.role+')']),a?a.manager_id:'','None')}</select></div>
+   <div><label for="f_status">Status</label><select id="f_status">${opts(STAT.map(s=>[s,s]),a?a.status:'Available')}</select></div>
+   <div><label for="f_int">Maintenance every N days</label><input id="f_int" type="number" min="1" value="${a&&a.maintenance_interval_days||''}" placeholder="optional"></div>
+   <div class="full"><label for="f_next">Next maintenance date</label><input id="f_next" type="date" value="${a&&a.next_maintenance?String(a.next_maintenance).slice(0,10):''}"></div>
+   <div class="full"><label>Photo</label><img id="f_prev" class="preview" src="${esc(a?imgFor(a):typeImg(t))}" alt="Photo preview" onerror="this.onerror=null;this.src=typeImg($('#f_type').value)">
+     <input id="f_file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onchange="prevFile()">
+     <input id="f_url" placeholder="...or paste a photo link from the web (https://.../photo.jpg)" oninput="prevUrl()">
+     <div class="hint">No photo? A picture for the asset type is shown automatically.</div>
+     ${a&&a.image_url?'<label style="margin-top:2px"><input type="checkbox" id="f_rm" style="width:auto"> Remove the current photo</label>':''}</div>
+  </div>`;
+}
+function typeChange(){const e=$('#f_type').value==='equipment';$('#f_qtyw').hidden=!e;$('#f_qtyh').hidden=!e;if(!$('#f_file').files.length&&!$('#f_url').value)$('#f_prev').src=typeImg($('#f_type').value)}
+const prevFile=()=>{const f=$('#f_file').files[0];if(f)$('#f_prev').src=URL.createObjectURL(f)};
+const prevUrl=debounce(()=>{const u=$('#f_url').value.trim();if(/^https:\/\//i.test(u))$('#f_prev').src=u},400);
+const genCode=()=>run(async()=>{$('#f_code').value=(await api('/api/assets/next-code?type='+$('#f_type').value)).code});
+// undefined = leave the photo alone, null = remove it, string = new photo address
+async function readPhoto(){
+  const f=$('#f_file').files[0];
+  if(f){if(!IMGOK.includes(f.type))throw new Error('Use a JPG, PNG, WEBP or GIF photo (iPhone HEIC photos must be saved as JPG first)');return (await upload([f]))[0].url}
+  const u=$('#f_url').value.trim();
+  if(u){if(!/^https:\/\//i.test(u))throw new Error('Photo links must start with https://');return u}
+  if($('#f_rm')&&$('#f_rm').checked)return null;
+}
+function addAsset(){modal(`<h3>Add asset</h3>${assetForm(null)}<p><button onclick="saveAsset()">Add asset and show QR</button></p>`,true);typeChange()}
+const saveAsset=()=>run(async()=>{
+  const name=$('#f_name').value.trim();if(!name)throw new Error('Name is required');
+  const img=await readPhoto(),type=$('#f_type').value;
+  const d=await api('/api/assets',{method:'POST',body:{name,type,quantity:type==='equipment'?$('#f_qty').value:1,location:$('#f_loc').value,department_id:$('#f_dept').value,manager_id:$('#f_mgr').value,code:$('#f_code').value,
+    maintenance_interval_days:$('#f_int').value,next_maintenance:$('#f_next').value,status:$('#f_status').value,image_url:img||null}});
+  await refresh(true);loadFeed();await qrModal('assets',d.id)});
+function editAsset(id){const a=assets.find(x=>x.id===id);if(!a)return;
+  modal(`<h3>Edit ${esc(a.name)}</h3>${assetForm(a)}<p><button onclick="saveEdit(${id})">Save changes</button></p>`,true);typeChange()}
+const saveEdit=id=>run(async()=>{
+  const a=assets.find(x=>x.id===id);if(!a)return;
+  if(!$('#f_name').value.trim())throw new Error('Name is required');
+  const img=await readPhoto(),type=$('#f_type').value,norm=v=>v===''||v==null?null:String(v);
+  const want={name:$('#f_name').value.trim(),type,location:$('#f_loc').value,department_id:$('#f_dept').value,manager_id:$('#f_mgr').value,status:$('#f_status').value,
+    maintenance_interval_days:$('#f_int').value,next_maintenance:$('#f_next').value};
+  if(type==='equipment')want.quantity=$('#f_qty').value;
+  if($('#f_code'))want.code=$('#f_code').value.trim().toUpperCase();
+  const body={};for(const k in want)if(norm(want[k])!==norm(a[k]))body[k]=want[k];
+  if(img!==undefined)body.image_url=img;
+  if(!Object.keys(body).length){$('#md').close();return toast('Nothing changed')}
+  await api('/api/assets/'+id,{method:'PATCH',body});$('#md').close();toast('Asset updated');await refresh(true);loadFeed()});
+
+// ---------- borrow / book ----------
+const borrow=id=>{const a=assets.find(x=>x.id===id);if(!a)return;modal(`<h3>Borrow ${esc(a.name)}</h3><p class="meta">${a.available_units} of ${a.quantity} available. Borrowing is recorded under your real name. You will get a QR code to show the custodian.</p><label class="meta">Return date</label><input id="bd" type="date" min="${new Date().toISOString().slice(0,10)}"><button onclick="doBorrow(${id})">Request to borrow</button>`)};
+const doBorrow=id=>run(async()=>{if(!$('#bd').value)throw new Error('Choose a return date');const d=await api('/api/loans',{method:'POST',body:{asset_id:id,due_date:$('#bd').value}});refresh(true);toast(d.message);await qrModal('loans',d.id)});
+async function book(id){const a=assets.find(x=>x.id===id);if(!a)return;const s=await api('/api/bookings?asset_id='+id);
+  modal(`<h3>Book ${esc(a.name)}</h3><div class="meta">Upcoming bookings</div>${s.map(b=>`<div class="meta">${fmt(b.start_time)} → ${fmt(b.end_time)} ${chip(b.status,'s-'+b.status)}</div>`).join('')||'<div class="meta">None yet. All free.</div>'}
+   <label class="meta">Start</label><input type="datetime-local" id="bs"><label class="meta">End</label><input type="datetime-local" id="be"><input id="bp" placeholder="Purpose"><button onclick="doBook(${id})">Request booking</button>`)}
+const iso=v=>{const d=new Date(v);if(isNaN(d))throw new Error('Pick a start and end time');return d.toISOString()};
+const doBook=id=>run(async()=>{const d=await api('/api/bookings',{method:'POST',body:{asset_id:id,start_time:iso($('#bs').value),end_time:iso($('#be').value),purpose:$('#bp').value}});toast(d.message);await qrModal('bookings',d.id)});
+
+// ---------- announcements, export, activity ----------
+async function loadAnn(){const a=await api('/api/announcements');
+  $('#ann').innerHTML=a.slice(0,5).map(x=>`<div class="card ann ${x.pinned?'pin':''}" style="padding:12px"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b>${esc(x.title)}</b>${x.can_delete?`<button class="sm ghost" onclick="delAnn(${x.id})">${ic('trash',13)}</button>`:''}</div>
+   <div>${esc(x.body).replace(/\n/g,'<br>')}</div><div class="meta">${esc(x.author)} · ${fmt(x.created_at)}${x.pinned?' · pinned':''}</div></div>`).join('')||'<div class="meta">No announcements yet.</div>'}
+const delAnn=id=>run(async()=>{await api('/api/announcements/'+id,{method:'DELETE'});loadAnn()});
+const annForm=()=>modal(`<h3>Post announcement</h3><input id="at1" placeholder="Title"><textarea id="ab" rows="4" placeholder="Details"></textarea>${has('admin','moderator')?'<label class="meta"><input type="checkbox" id="ap2" style="width:auto"> Pin to the top</label>':''}<button onclick="postAnn()">Post</button>`);
+const postAnn=()=>run(async()=>{await api('/api/announcements',{method:'POST',body:{title:$('#at1').value,body:$('#ab').value,pinned:!!($('#ap2')&&$('#ap2').checked)}});$('#md').close();toast('Announcement posted');loadAnn();loadFeed()});
+const exportCsv=()=>modal(`<h3>Export CSV</h3><div class="row">${['assets','loans','bookings','reports'].map(w=>`<button class="ghost" onclick="dl('${w}')">${w}</button>`).join('')}</div>`);
+async function dl(w){const r=await fetch('/api/admin/export/'+w,{headers:{Authorization:'Bearer '+token}});if(!r.ok)return toast('Export failed');const u=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=u;a.download=w+'.csv';a.click()}
+async function loadFeed(){const f=await api('/api/activity');
+  $('#feed').innerHTML=f.map(x=>{const t=x.kind==='feedback'?`<div class="who">${av(x.who,x.avatar,30)}<div>${esc(x.who)} left a review<div class="meta">${fmt(x.at)}</div></div></div><h4>${esc(x.title)}</h4><div>${stars(x.stars)}</div><p>${esc(x.text||'No comment')}</p><a class="more" href="feedback.html?asset=${x.asset_id}">Read more</a>`
+    :x.kind==='asset'?`<div class="who"><span class="avatar" style="width:30px;height:30px;background:var(--green)">${ic('plus',14)}</span><div>New asset added<div class="meta">${fmt(x.at)}</div></div></div><h4>${esc(x.title)}</h4><p>${esc(x.text||'')}</p><a class="more" href="feedback.html?asset=${x.asset_id}">View asset</a>`
+    :`<div class="who"><span class="avatar" style="width:30px;height:30px;background:var(--blue)">${ic('megaphone',14)}</span><div>${esc(x.who)}<div class="meta">${fmt(x.at)}</div></div></div><h4>${esc(x.title)}</h4><p>${esc(x.text||'')}</p>`;
+    return `<div class="fc">${x.kind!=='announcement'?imgTag({image_url:x.image_url,type:x.type}):''}${t}</div>`}).join('')||'<div class="card meta">Activity from feedback, new assets and announcements shows up here.</div>'}
+(async()=>{depts=await api('/api/departments');if(MGR)staff=await api('/api/admin/staff').catch(()=>[]);if(F.q)$('#gs').value=F.q;pills();tools();poll(()=>refresh(),20000);loadAnn();loadFeed();
+  setInterval(()=>{if(!document.hidden){loadAnn();loadFeed()}},60000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh().catch(()=>{})})})();
+</script></body></html>

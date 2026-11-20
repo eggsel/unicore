@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Account</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<main class="one">
+<div class="card tabs" id="tabs"></div>
+<div class="pane" id="p-profile"></div>
+<div class="pane" id="p-msgs" hidden><div class="card"><input id="ms" placeholder="Find a person by name to message" oninput="dirD()"><div id="dir"></div></div><div class="card"><b>Conversations</b><div id="inbox"></div></div><div class="card" id="thread" hidden></div></div>
+<div class="pane card" id="p-notes" hidden></div></main>
+<script src="app.js"></script>
+<script>
+if(!initNav('account.html'))throw 0;
+const TB=[['profile','Profile'],['msgs','Messages'],['notes','Notifications']];
+function show(t){$('#tabs').innerHTML=TB.map(b=>`<button class="${b[0]===t?'active':'ghost'}" onclick="location.hash='${b[0]}'">${b[1]}</button>`).join('');$$('.pane').forEach(p=>p.hidden=p.id!=='p-'+t);({profile:loadProfile,msgs:loadInbox,notes:loadNotes})[t]&&({profile:loadProfile,msgs:loadInbox,notes:loadNotes})[t]()}
+async function loadProfile(){
+  const p=await api('/api/profile');
+  $('#p-profile').innerHTML=`<div class="card"><div class="row">${av(p.anon_name,p.avatar,72)}<div><h2 style="margin:0">${esc(p.full_name)} ${badge(p.role)}</h2><div class="meta">ID ${esc(p.id_number)} · ${p.reports} report${p.reports===1?'':'s'} filed</div></div></div>
+  <p>Your anonymous username: <b>${esc(p.anon_name)}</b><br><span class="meta">Reports and feedback show this name. Borrowing and bookings use your real name. Private messages use your real name.</span></p>
+  <label class="meta">Full name</label><input id="fn" value="${esc(p.full_name)}"><label class="meta">Department / program</label><input id="fd" value="${esc(p.department)}"><label class="meta">Short bio</label><textarea id="fb" rows="2">${esc(p.bio)}</textarea>
+  <div class="meta">Avatar color</div><div class="row" id="sw">${PAL.map((c,i)=>`<button type="button" class="sw ${'c'+i===p.avatar?'on':''}" data-v="c${i}" style="background:${c}" aria-label="Color ${i+1}"></button>`).join('')}</div>
+  <label class="meta" style="display:block;margin-top:10px"><input type="checkbox" id="fe" style="width:auto" ${p.email_notify?'checked':''}> Email me about updates (reports, requests, approvals)</label>
+  <button style="margin-top:8px" onclick="saveProfile()">Save profile</button></div>
+  <div class="card"><h3>Email and password</h3><p>Email: <b>${esc(p.email)}</b> ${p.email_verified?chip('verified','s-approved'):chip('not verified','s-pending')}</p>
+  <p class="meta">To change your password we email a secure link to this address. Open the link to choose a new password.</p><button onclick="pwLink()">Email me a password change link</button></div>`;
+}
+const cur=()=>($('#sw .on')||{dataset:{v:'c0'}}).dataset.v;
+const saveProfile=()=>run(async()=>{await api('/api/profile',{method:'PUT',body:{full_name:$('#fn').value,department:$('#fd').value,bio:$('#fb').value,avatar:cur(),email_notify:$('#fe').checked}});
+  user.avatar=cur();user.full_name=$('#fn').value;localStorage.setItem('user',JSON.stringify(user));toast('Profile saved');loadProfile()});
+const pwLink=()=>run(async()=>toast((await api('/api/auth/request-password-change',{method:'POST',body:{}})).message));
+const dirD=debounce(()=>run(dir),300);
+async function dir(){const q=$('#ms').value;if(!q){$('#dir').innerHTML='';return}const u=await api('/api/directory?q='+encodeURIComponent(q));
+  $('#dir').innerHTML=u.map(x=>`<div class="row" style="padding:4px 0">${av(x.full_name,x.avatar,34)}${esc(x.full_name)}${badge(x.role)}<button class="sm" onclick="openT(${x.id})">Message</button></div>`).join('')||'<div class="meta">No match.</div>'}
+async function loadInbox(){const m=await api('/api/messages');
+  $('#inbox').innerHTML=m.map(x=>`<div class="row" style="cursor:pointer;padding:6px 0" onclick="openT(${x.id})">${av(x.full_name,x.avatar,34)}<div><b>${esc(x.full_name)}</b>${badge(x.role)}${x.unread?' '+chip(x.unread+' new','s-pending'):''}<div class="meta">${esc((x.last_body||'').slice(0,60))}</div></div></div>`).join('')||'<div class="meta">No conversations yet.</div>'}
+let curT=null;
+async function openT(id,quiet){
+  curT=id;const keep=($('#mb')&&$('#mb').value)||'',focused=document.activeElement&&document.activeElement.id==='mb';
+  const d=await api('/api/messages/'+id);$('#thread').hidden=false;
+  $('#thread').innerHTML=`<b>${esc(d.name)}</b><div style="max-height:300px;overflow:auto">${d.messages.map(m=>`<div class="bub ${m.sender_id===user.id?'me':''}">${esc(m.body)}<div class="meta" style="color:inherit;opacity:.7">${fmt(m.created_at)}</div></div>`).join('')}</div>
+  <div class="row"><input id="mb" placeholder="Write a message..." style="flex:1"><button onclick="send(${id})">Send</button></div>`;
+  const box=$('#thread > div');if(box)box.scrollTop=box.scrollHeight;
+  if(keep)$('#mb').value=keep;if(focused)$('#mb').focus();
+  if(!quiet)loadInbox();
+}
+setInterval(()=>{if(curT&&!document.hidden&&location.hash.slice(1)==='msgs')openT(curT,true).catch(()=>{})},10000);
+const send=id=>run(async()=>{const b=$('#mb').value;if(!b.trim())return;await api('/api/messages',{method:'POST',body:{to:id,body:b}});openT(id)});
+async function loadNotes(){const d=await api('/api/notifications');
+  $('#p-notes').innerHTML=d.items.map(n=>`<div class="comment" style="${n.is_read?'opacity:.6':''}"><a href="${esc(n.link||'#')}">${esc(n.message)}</a><div class="meta">${fmt(n.created_at)}</div></div>`).join('')||'<div class="meta">No notifications.</div>';
+  if(d.unread){await api('/api/notifications/read',{method:'POST'});const nc=$('#nc');nc&&(nc.hidden=true)}}
+document.addEventListener('click',e=>{const b=e.target.closest('.sw');if(b){$$('#sw .sw').forEach(x=>x.classList.remove('on'));b.classList.add('on')}});
+addEventListener('hashchange',()=>show(location.hash.slice(1)||'profile'));
+show(location.hash.slice(1)||'profile');
+</script></body></html>

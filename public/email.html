@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Email</title><link rel="stylesheet" href="style.css"></head>
+<body class="auth"><div class="auth-card" id="box"><h2>One moment...</h2></div>
+<script src="app.js"></script>
+<script>
+const mode=qs('mode'),tok=qs('token'),box=$('#box');
+const done=(h,t)=>box.innerHTML=`<h2>${h}</h2><p>${esc(t)}</p><a class="btn" href="login.html">Go to log in</a>`;
+if(!tok)done('Link problem','This link is missing its token. Open the link from your email again.');
+else if(mode==='verify')api('/api/auth/verify-email',{method:'POST',body:{token:tok}}).then(d=>done('Email verified',d.message)).catch(e=>done('Link problem',e.message));
+else if(mode==='reset'){
+  box.innerHTML=`<h2>Choose a new password</h2><p class="meta">Pick a password with at least 8 characters.</p><input id="p1" type="password" placeholder="New password"><input id="p2" type="password" placeholder="Confirm new password"><div class="err" id="er"></div><button id="go" style="width:100%">Change password</button>`;
+  $('#go').onclick=async()=>{try{if($('#p1').value!==$('#p2').value)throw new Error('Passwords do not match');done('Password changed',(await api('/api/auth/reset',{method:'POST',body:{token:tok,password:$('#p1').value}})).message)}catch(e){$('#er').textContent=e.message}};
+}else done('Link problem','Unknown link type.');
+</script></body></html>

@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · QR Labels</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
+<main class="one"><div class="card filters noprint"><b>Print QR labels</b><select id="ft"><option value="">All types</option><option>equipment</option><option>lab</option><option>room</option><option>facility</option><option>service</option></select>
+ <input id="fq" placeholder="Filter by name or ID"><span class="sp"></span><a class="btn ghost" href="index.html">Back to assets</a><button id="pr">Print</button></div>
+ <div class="labels" id="labels"></div></main>
+<script src="app.js"></script>
+<script>
+if(!initNav('labels.html'))throw 0;
+if(!isMgr()){document.querySelector('main').innerHTML='<div class="card">Only admins, custodians and moderators can print labels.</div>';throw 0}
+$('#pr').innerHTML=ic('printer',15)+' Print';$('#pr').onclick=()=>print();
+let all=[];
+const draw=()=>{const t=$('#ft').value,q=$('#fq').value.toLowerCase();$('#labels').innerHTML=all.filter(a=>(!t||a.type===t)&&(!q||(a.name+a.code).toLowerCase().includes(q))).map(a=>`<div class="label">${a.svg}<b>${esc(a.code)}</b><div>${esc(a.name)}</div><div style="font-size:11px;color:#555">${esc(a.location||'')}</div></div>`).join('')};
+$('#ft').onchange=draw;$('#fq').oninput=draw;
+(async()=>{all=await api('/api/assets/qr');draw()})();
+</script></body></html>
