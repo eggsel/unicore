@@ -23,7 +23,9 @@
 <script src="app.js"></script>
 <script>
 if(!initNav('index.html'))throw 0;
-const STAT=['Available','Reserved','Checked-Out','Pending','Under Maintenance','Decommissioned'],TYPES=['equipment','lab','room','facility','service'],BOOKABLE=['room','lab','facility','service'];
+const STAT=['Available','Reserved','Checked-Out','Pending','Under Maintenance','Decommissioned'],TYPES=['equipment','lab','room','facility','service'],BOOKABLE=['room','lab','facility','service'],MULTI=['equipment','lab','room'];
+const QH={equipment:'How many identical items there are (e.g. 10 microscopes).',lab:'How many identical labs this entry stands for (e.g. 5 computer labs). Each booking takes one lab for its time slot.',room:'How many identical rooms this entry stands for (e.g. 12 classrooms). Each booking takes one room for its time slot.',facility:'',service:''};
+const QL={equipment:'Number of units',lab:'Number of labs',room:'Number of rooms'};
 const TL={equipment:'Equipment',lab:'Labs',room:'Rooms',facility:'Facilities',service:'Services'};
 let assets=[],sig='',F={q:qs('q')||'',type:'',dept:'',status:'',flag:''},depts=[],staff=[],pending=false,first=true;
 const MGR=isMgr(),CANADD=has('admin','custodian'),CANANN=has('admin','moderator','custodian','faculty','staff');
@@ -42,10 +44,11 @@ function pills(){
 function tools(){$('#tools').innerHTML=(MGR||CANADD)?`<b style="font:700 18px Georgia,serif">Manage assets</b><div style="display:grid;gap:8px;margin-top:10px">${CANADD?'<button onclick="addAsset()">'+ic('plus',15)+' Add asset</button>':''}${MGR?'<a class="btn ghost" href="labels.html">'+ic('printer',15)+' Print QR labels</a><button class="ghost" onclick="exportCsv()">'+ic('download',15)+' Export CSV</button>':''}</div>`:'';$('#tools').hidden=!(MGR||CANADD);$('#annbtn').innerHTML=CANANN?`<button class="sm" onclick="annForm()">${ic('megaphone',13)} Post</button>`:''}
 // "6 of 10 available" for equipment (every loan or reservation holds one unit)
 function units(a){
-  if(a.type!=='equipment')return '';
+  const eq=a.type==='equipment';
+  if(!eq&&!(MULTI.includes(a.type)&&(a.quantity||1)>1))return '';   // single lab/room: the status chip is enough
   const q=a.quantity||1,av=a.available_units??0,out=a.out_units||0,res=Math.max(0,(a.in_use||0)-out),blocked=['Under Maintenance','Decommissioned'].includes(a.status);
-  const note=blocked?esc(a.status):([out?out+' borrowed':'',res?res+' reserved':''].filter(Boolean).join(' · ')||(q>1?'all units free':''));
-  return `<div class="unitline"><b>${blocked?'Not available':av+' of '+q+' available'}</b><div class="ubar ${av&&!blocked?'':'none'}"><i style="width:${blocked?0:Math.round(av/q*100)}%"></i></div><span class="meta">${note}</span></div>`;
+  const note=blocked?esc(a.status):(eq?([out?out+' borrowed':'',res?res+' reserved':''].filter(Boolean).join(' · ')||(q>1?'all units free':'')):(a.booked_now?a.booked_now+' in use right now':'all free right now'));
+  return `<div class="unitline"><b>${blocked?'Not available':av+' of '+q+(eq?' available':' free now')}</b><div class="ubar ${av&&!blocked?'':'none'}"><i style="width:${blocked?0:Math.round(av/q*100)}%"></i></div><span class="meta">${note}</span></div>`;
 }
 function render(){
   $('#stats').innerHTML=STAT.map(s=>`<div class="stat click ${F.status===s?'on':''}" onclick="setP(F.status==='${s}'?'':'status','${s}')"><b>${assets.filter(a=>a.status===s).length}</b>${s}</div>`).join('');
@@ -74,7 +77,7 @@ async function refresh(force){
   if(force||s!==sig){assets=a;sig=s;
     if(document.activeElement&&document.activeElement.tagName==='SELECT'&&$('#list').contains(document.activeElement))pending=true;else{render();pending=false}}
   $('#stamp').textContent='Live · updated '+new Date().toLocaleTimeString();
-  if(first){first=false;const id=qs('asset'),d=qs('do');if(id&&d==='borrow')borrow(+id);if(id&&d==='book')book(+id)}
+  if(first){first=false;const id=qs('asset'),d=qs('do');if(id&&d==='borrow')borrow(+id);if(id&&d==='book')book(+id);if(id&&d)history.replaceState(null,'','index.html')}
 }
 document.addEventListener('focusout',()=>{if(pending)setTimeout(()=>{if(!(document.activeElement&&document.activeElement.tagName==='SELECT')){render();pending=false}},150)});
 window.searchHook=v=>{F.q=v;render()};
@@ -85,11 +88,11 @@ const delAsset=id=>{const a=assets.find(x=>x.id===id);if(!a)return;
 // ---------- add / edit form (admins, custodians and moderators) ----------
 const IMGOK=['image/jpeg','image/png','image/webp','image/gif'];
 function assetForm(a){
-  const t=a?a.type:'equipment',min=a&&a.in_use?`${a.in_use} unit(s) are reserved or borrowed right now, so the number cannot go below that.`:'How many identical items there are (e.g. 10 microscopes).';
+  const t=a?a.type:'equipment';window._minNote=a&&a.in_use&&t==='equipment'?` ${a.in_use} unit(s) are reserved or borrowed right now, so the number cannot go below that.`:'';const min='';
   return `<div class="fgrid">
    <div class="full"><label for="f_name">Name</label><input id="f_name" value="${esc(a?a.name:'')}" placeholder="e.g. Compound Microscope"></div>
    <div><label for="f_type">Type</label><select id="f_type" onchange="typeChange()">${opts(TYPES.map(x=>[x,TL[x]||x]),t)}</select></div>
-   <div id="f_qtyw"><label for="f_qty">Number of units</label><input id="f_qty" type="number" min="1" max="9999" value="${a?a.quantity:1}"></div>
+   <div id="f_qtyw"><label for="f_qty" id="f_qtyl">Number of units</label><input id="f_qty" type="number" min="1" max="9999" value="${a?a.quantity:1}"></div>
    <div class="full hint" id="f_qtyh">${min}</div>
    <div class="full"><label for="f_code">Asset ID (printed on the QR label)</label>
      ${a?(has('admin')?`<input id="f_code" value="${esc(a.code)}"><div class="hint">Changing the ID makes already-printed QR labels stop working. Reprint them after changing it.</div>`:`<input value="${esc(a.code)}" disabled>`)
@@ -107,7 +110,7 @@ function assetForm(a){
      ${a&&a.image_url?'<label style="margin-top:2px"><input type="checkbox" id="f_rm" style="width:auto"> Remove the current photo</label>':''}</div>
   </div>`;
 }
-function typeChange(){const e=$('#f_type').value==='equipment';$('#f_qtyw').hidden=!e;$('#f_qtyh').hidden=!e;if(!$('#f_file').files.length&&!$('#f_url').value)$('#f_prev').src=typeImg($('#f_type').value)}
+function typeChange(){const t=$('#f_type').value,e=MULTI.includes(t);$('#f_qtyw').hidden=!e;$('#f_qtyh').hidden=!e;if(e){$('#f_qtyl').textContent=QL[t];$('#f_qtyh').textContent=QH[t]+(window._minNote||'')}if(!$('#f_file').files.length&&!$('#f_url').value)$('#f_prev').src=typeImg($('#f_type').value)}
 const prevFile=()=>{const f=$('#f_file').files[0];if(f)$('#f_prev').src=URL.createObjectURL(f)};
 const prevUrl=debounce(()=>{const u=$('#f_url').value.trim();if(/^https:\/\//i.test(u))$('#f_prev').src=u},400);
 const genCode=()=>run(async()=>{$('#f_code').value=(await api('/api/assets/next-code?type='+$('#f_type').value)).code});
@@ -123,7 +126,7 @@ function addAsset(){modal(`<h3>Add asset</h3>${assetForm(null)}<p><button onclic
 const saveAsset=()=>run(async()=>{
   const name=$('#f_name').value.trim();if(!name)throw new Error('Name is required');
   const img=await readPhoto(),type=$('#f_type').value;
-  const d=await api('/api/assets',{method:'POST',body:{name,type,quantity:type==='equipment'?$('#f_qty').value:1,location:$('#f_loc').value,department_id:$('#f_dept').value,manager_id:$('#f_mgr').value,code:$('#f_code').value,
+  const d=await api('/api/assets',{method:'POST',body:{name,type,quantity:MULTI.includes(type)?$('#f_qty').value:1,location:$('#f_loc').value,department_id:$('#f_dept').value,manager_id:$('#f_mgr').value,code:$('#f_code').value,
     maintenance_interval_days:$('#f_int').value,next_maintenance:$('#f_next').value,status:$('#f_status').value,image_url:img||null}});
   await refresh(true);loadFeed();await qrModal('assets',d.id)});
 function editAsset(id){const a=assets.find(x=>x.id===id);if(!a)return;
@@ -134,7 +137,7 @@ const saveEdit=id=>run(async()=>{
   const img=await readPhoto(),type=$('#f_type').value,norm=v=>v===''||v==null?null:String(v);
   const want={name:$('#f_name').value.trim(),type,location:$('#f_loc').value,department_id:$('#f_dept').value,manager_id:$('#f_mgr').value,status:$('#f_status').value,
     maintenance_interval_days:$('#f_int').value,next_maintenance:$('#f_next').value};
-  if(type==='equipment')want.quantity=$('#f_qty').value;
+  if(MULTI.includes(type))want.quantity=$('#f_qty').value;
   if($('#f_code'))want.code=$('#f_code').value.trim().toUpperCase();
   const body={};for(const k in want)if(norm(want[k])!==norm(a[k]))body[k]=want[k];
   if(img!==undefined)body.image_url=img;
@@ -145,7 +148,7 @@ const saveEdit=id=>run(async()=>{
 const borrow=id=>{const a=assets.find(x=>x.id===id);if(!a)return;modal(`<h3>Borrow ${esc(a.name)}</h3><p class="meta">${a.available_units} of ${a.quantity} available. Borrowing is recorded under your real name. You will get a QR code to show the custodian.</p><label class="meta">Return date</label><input id="bd" type="date" min="${new Date().toISOString().slice(0,10)}"><button onclick="doBorrow(${id})">Request to borrow</button>`)};
 const doBorrow=id=>run(async()=>{if(!$('#bd').value)throw new Error('Choose a return date');const d=await api('/api/loans',{method:'POST',body:{asset_id:id,due_date:$('#bd').value}});refresh(true);toast(d.message);await qrModal('loans',d.id)});
 async function book(id){const a=assets.find(x=>x.id===id);if(!a)return;const s=await api('/api/bookings?asset_id='+id);
-  modal(`<h3>Book ${esc(a.name)}</h3><div class="meta">Upcoming bookings</div>${s.map(b=>`<div class="meta">${fmt(b.start_time)} → ${fmt(b.end_time)} ${chip(b.status,'s-'+b.status)}</div>`).join('')||'<div class="meta">None yet. All free.</div>'}
+  modal(`<h3>Book ${esc(a.name)}</h3>${(a.quantity||1)>1?`<p class="meta">${a.quantity} ${a.type==='lab'?'labs':'rooms'} in total. You can book a time slot while at least one is still free.</p>`:''}<div class="meta">Upcoming bookings</div>${s.map(b=>`<div class="meta">${fmt(b.start_time)} → ${fmt(b.end_time)} ${chip(b.status,'s-'+b.status)}</div>`).join('')||'<div class="meta">None yet. All free.</div>'}
    <label class="meta">Start</label><input type="datetime-local" id="bs"><label class="meta">End</label><input type="datetime-local" id="be"><input id="bp" placeholder="Purpose"><button onclick="doBook(${id})">Request booking</button>`)}
 const iso=v=>{const d=new Date(v);if(isNaN(d))throw new Error('Pick a start and end time');return d.toISOString()};
 const doBook=id=>run(async()=>{const d=await api('/api/bookings',{method:'POST',body:{asset_id:id,start_time:iso($('#bs').value),end_time:iso($('#be').value),purpose:$('#bp').value}});toast(d.message);await qrModal('bookings',d.id)});
