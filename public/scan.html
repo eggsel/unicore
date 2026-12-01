@@ -12,6 +12,7 @@ if(!initNav('scan.html'))throw 0;
 $('#go').innerHTML=ic('camera',15)+' Start camera';
 let stream=null,raf=0;
 const codeFrom=t=>{try{const u=new URL(t);return u.searchParams.get('c')||t}catch{return String(t).trim()}};
+const actFrom=t=>{try{return new URL(t).searchParams.get('do')}catch{return null}};
 // Scanner: the browser's built-in BarcodeDetector when it has one, otherwise jsQR (public/vendor/jsQR.js, or from a CDN if that file is missing)
 let detector=null;
 const addScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{s.remove();no(new Error('load failed'))};document.head.append(s)});
@@ -27,30 +28,54 @@ async function startCam(){
 }
 function stopCam(){cancelAnimationFrame(raf);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('#cam').hidden=true;$('#stop').hidden=true}
 function tick(){const v=$('#cam'),c=$('#cv');
-  if(detector){if(v.readyState===v.HAVE_ENOUGH_DATA)return detector.detect(v).then(r=>{if(r.length&&r[0].rawValue){stopCam();lookup(codeFrom(r[0].rawValue))}else raf=requestAnimationFrame(tick)}).catch(()=>{raf=requestAnimationFrame(tick)});
+  if(detector){if(v.readyState===v.HAVE_ENOUGH_DATA)return detector.detect(v).then(r=>{if(r.length&&r[0].rawValue){stopCam();lookup(codeFrom(r[0].rawValue),actFrom(r[0].rawValue))}else raf=requestAnimationFrame(tick)}).catch(()=>{raf=requestAnimationFrame(tick)});
     raf=requestAnimationFrame(tick);return}
   if(v.readyState===v.HAVE_ENOUGH_DATA){c.width=v.videoWidth;c.height=v.videoHeight;const x=c.getContext('2d');x.drawImage(v,0,0);const img=x.getImageData(0,0,c.width,c.height),r=jsQR(img.data,c.width,c.height);
-    if(r&&r.data){stopCam();lookup(codeFrom(r.data));return}}
+    if(r&&r.data){stopCam();lookup(codeFrom(r.data),actFrom(r.data));return}}
   raf=requestAnimationFrame(tick)}
-async function lookup(c){
+// Where an asset QR should take you: equipment -> borrow, lab / room / facility / service -> booking.
+// null means there is nothing to reserve right now (all units out, or under maintenance), so the details card is shown instead.
+const BOOKABLE=['room','lab','facility','service'];
+function blockedReason(a){
+  if(['Under Maintenance','Decommissioned'].includes(a.status))return a.status==='Decommissioned'?'This item is no longer in service.':'This item is under maintenance right now.';
+  if(a.type==='equipment'&&!(a.status==='Available'&&a.available_units>0))return 'All units are currently reserved or borrowed.';
+  return '';
+}
+function actionFor(a){if(blockedReason(a))return null;if(a.type==='equipment')return 'borrow';return BOOKABLE.includes(a.type)?'book':null}
+async function lookup(c,act){
   c=codeFrom(c||'');if(!c)return;$('#code').value=c;
-  try{const d=await api('/api/scan/'+encodeURIComponent(c));render(d)}catch(e){$('#res').innerHTML=`<div class="card"><b>No match</b><div class="meta">${esc(e.message)}</div></div>`}
+  try{const d=await api('/api/scan/'+encodeURIComponent(c));
+    if(d.kind==='asset'){const go=actionFor(d.asset);
+      if(go){$('#res').innerHTML=`<div class="card"><b>${esc(d.asset.name)}</b><div class="meta">Opening the ${go==='borrow'?'borrow':'booking'} page...</div></div>`;
+        location.replace(`index.html?asset=${d.asset.id}&do=${go}`);return}}
+    if(d.kind==='loan'&&act==='return'){
+      if(d.actions.includes('return')){ // the custodian scanned a return QR: mark it returned right away
+        const r=await api(`/api/scan/${encodeURIComponent(d.code)}/action`,{method:'POST',body:{action:'return'}});
+        history.replaceState(null,'','scan.html');renderReturned(d,r.message);return}
+      render(d,d.status==='returned'?'This loan was already marked returned.':d.status==='checked_out'?'Only the custodian or manager of this item can mark it returned.':'This item is not currently borrowed.');return}
+    render(d)}catch(e){$('#res').innerHTML=`<div class="card"><b>No match</b><div class="meta">${esc(e.message)}</div></div>`}
 }
 const LBL={issue:'Issue item (borrowed)',reject:'Reject',return:'Confirm return',cancel:'Cancel request',approve:'Approve booking',checkin:'Check in (availed)'};
-function render(d){
+function renderReturned(d,msg){
+  $('#res').innerHTML=`<div class="card" style="border-left:6px solid var(--ok)"><div class="row" style="gap:10px"><span style="color:var(--ok)">${ic('check',36)}</span><div><h3 style="margin:0">Returned. This loan is finished.</h3><div class="meta">${esc(msg||'')}</div></div></div>
+   <p><b>${esc(d.asset.name)}</b> <span class="meta">${esc(d.asset.code)}</span><br>Returned by ${esc(d.person.full_name)} <span class="meta">${esc(d.person.id_number)}</span><br><span class="meta">${fmt(new Date())} · recorded under your name</span></p>
+   <div class="row"><button onclick="startCam()">${ic('camera',15)} Scan next</button><button class="ghost" onclick="undoReturn('${esc(d.code)}')">Undo (scanned by mistake)</button></div></div>`}
+const undoReturn=c=>run(async()=>{toast((await api(`/api/scan/${encodeURIComponent(c)}/action`,{method:'POST',body:{action:'undo'}})).message);lookup(c)});
+function render(d,note){
   if(d.kind==='asset'){const a=d.asset;
     const free=a.type==='equipment'&&a.status==='Available'&&a.available_units>0;
     $('#res').innerHTML=`<div class="card"><div style="width:100%;height:150px;margin-bottom:10px" class="thumb">${imgTag(a,a.name)}</div><div class="row">${aic(a.type,32)}<div><h3 style="margin:0">${esc(a.name)}</h3><div class="meta">${esc(a.code)} · ${esc(a.location||'')} · ${esc(a.department_name||'')}</div></div></div>
-     ${a.type==='equipment'?`<p><b>${a.available_units} of ${a.quantity} available</b></p>`:''}
+     ${a.type==='equipment'?`<p><b>${a.available_units} of ${a.quantity} available</b></p>`:(a.available_units!=null&&a.quantity>1?`<p><b>${a.available_units} of ${a.quantity} free now</b></p>`:'')}
      <p>${chip(a.status,'st-'+a.status.replace(/\W/g,''))} <span class="stars">${stars(a.avg_rating)}</span> <span class="meta">${a.manager_name?'Managed by '+esc(a.manager_name):''}</span></p>
-     <div class="row">${free?`<a class="btn sm" href="index.html?asset=${a.id}&do=borrow">Borrow</a>`:''}${['room','lab','facility','service'].includes(a.type)?`<a class="btn sm" href="index.html?asset=${a.id}&do=book">Book</a>`:''}
+     ${blockedReason(a)?`<p><b>${esc(blockedReason(a))}</b></p>`:''}
+     <div class="row">${free?`<a class="btn sm" href="index.html?asset=${a.id}&do=borrow">Borrow</a>`:''}${BOOKABLE.includes(a.type)&&!blockedReason(a)?`<a class="btn sm" href="index.html?asset=${a.id}&do=book">Book</a>`:''}
      <a class="btn sm ghost" href="reports.html?asset=${a.id}">Report an issue</a><a class="btn sm ghost" href="feedback.html?asset=${a.id}">Leave feedback</a></div></div>`;return}
   const when=d.kind==='booking'?`<div class="meta">${fmt(d.start_time)} → ${fmt(d.end_time)}${d.purpose?' · '+esc(d.purpose):''}</div>`:`<div class="meta">Due ${(d.due_date||'').slice(0,10)} ${d.overdue?chip('overdue','p-urgent'):''}</div>`;
-  $('#res').innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><div><span class="meta">${d.kind==='loan'?'Loan proof':'Booking proof'} · <b>${d.code}</b></span><h3 style="margin:2px 0">${esc(d.asset.name)}</h3></div>${chip(d.status,'s-'+d.status)}</div>
+  $('#res').innerHTML=`<div class="card">${note?`<p><b>${esc(note)}</b></p>`:''}<div class="row" style="justify-content:space-between"><div><span class="meta">${d.kind==='loan'?'Loan proof':'Booking proof'} · <b>${d.code}</b></span><h3 style="margin:2px 0">${esc(d.asset.name)}</h3></div>${chip(d.status,'s-'+d.status)}</div>
    <div>${esc(d.person.full_name)} <span class="meta">${esc(d.person.id_number)}</span></div>${when}
    <ul class="timeline">${d.timeline.map(t=>`<li class="${t.at?'':'off'}"><b>${t.label}</b> ${t.at?`<span class="meta">${fmt(t.at)}${t.by?' · by '+esc(t.by):''}</span>`:'<span class="meta">not yet</span>'}</li>`).join('')}</ul>
    <div class="row">${d.actions.map(a=>`<button class="${a==='reject'||a==='cancel'?'danger':''}" onclick="doAct('${d.code}','${a}')">${LBL[a]}</button>`).join('')||'<span class="meta">No action needed.</span>'}</div></div>`;
 }
 const doAct=(c,a)=>run(async()=>{toast((await api(`/api/scan/${encodeURIComponent(c)}/action`,{method:'POST',body:{action:a}})).message);lookup(c)});
-if(qs('c'))lookup(qs('c'));
+if(qs('c'))lookup(qs('c'),qs('do'));
 </script></body></html>

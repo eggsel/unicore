@@ -13,12 +13,25 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     const CODE_RE = /^[A-Z0-9][A-Z0-9-]{1,28}$/;
     const BAD_IMG = 'That photo link is not valid. Upload a JPG, PNG, WEBP or GIF, or paste an https:// link that ends in .jpg, .png or .webp.';
 
-    // ---- Units: an equipment asset can have many identical units (e.g. 10 microscopes). Every loan holds one unit. ----
+    // ---- Units: equipment, labs and rooms can have many identical units (10 microscopes, 5 computer labs, 12 classrooms).
+    //      Equipment: every loan holds one unit.  Labs / rooms: every booking holds one unit for its time slot. ----
+    const MULTI = ['equipment', 'lab', 'room'];
+    const bookedNowSql = `(SELECT COUNT(*) FROM bookings b WHERE b.asset_id = a.id AND b.status IN ('pending','approved','checked_in') AND b.start_time <= NOW() AND b.end_time > NOW())`;
+    // most bookings that overlap at one moment inside [from, to): a new booking fits only if this is below the quantity
+    const peakInSlot = async (q, id, from, to) => (await q(`SELECT COALESCE(MAX(c), 0)::int AS n FROM (
+        SELECT (SELECT COUNT(*) FROM bookings o WHERE o.asset_id = ? AND o.status IN ('pending','approved','checked_in') AND o.start_time <= p.t AND o.end_time > p.t) AS c
+        FROM (SELECT CAST(? AS timestamptz) AS t UNION SELECT start_time FROM bookings WHERE asset_id = ? AND status IN ('pending','approved','checked_in') AND start_time > ? AND start_time < ?) p) x`,
+        [id, from, id, from, to]))[0].n;
+    // highest number of upcoming bookings that overlap at the same moment (the quantity cannot go below this)
+    const peakFuture = async id => (await dq(`SELECT COALESCE(MAX(c), 0)::int AS n FROM (
+        SELECT (SELECT COUNT(*) FROM bookings o WHERE o.asset_id = b.asset_id AND o.status IN ('pending','approved','checked_in') AND o.start_time <= b.start_time AND o.end_time > b.start_time) AS c
+        FROM bookings b WHERE b.asset_id = ? AND b.status IN ('pending','approved','checked_in') AND b.end_time > NOW()) t`, [id]))[0].n;
     const inUseSql = `(SELECT COUNT(*) FROM loans l WHERE l.asset_id = a.id AND l.status IN ('requested','checked_out'))`;
     const outSql = `(SELECT COUNT(*) FROM loans l WHERE l.asset_id = a.id AND l.status = 'checked_out')`;
     const withUnits = r => {
-        const q = r.quantity || 1, used = r.in_use || 0, blocked = ['Under Maintenance', 'Decommissioned'].includes(r.status);
-        return { ...r, quantity: q, available_units: r.type === 'equipment' ? (blocked ? 0 : Math.max(0, q - used)) : null };
+        const q = r.quantity || 1, blocked = ['Under Maintenance', 'Decommissioned'].includes(r.status);
+        const used = r.type === 'equipment' ? (r.in_use || 0) : (r.booked_now || 0); // labs / rooms: bookings happening right now
+        return { ...r, quantity: q, available_units: MULTI.includes(r.type) ? (blocked ? 0 : Math.max(0, q - used)) : null };
     };
     const countInUse = async id => (await db.query("SELECT COUNT(*) AS n FROM loans WHERE asset_id = ? AND status IN ('requested','checked_out')", [id]))[0][0].n;
     // Keep assets.status in step with the loans: units left -> Available, none left -> Reserved (waiting) or Checked-Out.
@@ -45,8 +58,8 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     }
 
     // ---- QR helpers: asset QR = asset ID label; loan/booking QR = proof of borrowing, returning, availing ----
-    const scanUrl = code => `${BASE_URL}/scan.html?c=${encodeURIComponent(code)}`;
-    const qrPayload = async code => ({ code, url: scanUrl(code), svg: await QR.toString(scanUrl(code), { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) });
+    const scanUrl = (code, act) => `${BASE_URL}/scan.html?c=${encodeURIComponent(code)}${act ? '&do=' + act : ''}`;
+    const qrPayload = async (code, act) => ({ code, url: scanUrl(code, act), svg: await QR.toString(scanUrl(code, act), { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }) });
     const ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
     async function newCode(prefix, table) {
         for (;;) {
@@ -69,7 +82,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
             (SELECT COUNT(*) FROM feedback f WHERE f.asset_id = a.id) AS rating_count,
             (a.next_maintenance IS NOT NULL AND a.next_maintenance <= (CURRENT_DATE + 7) AND a.status <> 'Decommissioned') AS maintenance_due,
             (SELECT COUNT(*) FROM reports r WHERE r.asset_id = a.id AND r.status NOT IN ('resolved','dismissed')) AS open_reports,
-            ${inUseSql} AS in_use, ${outSql} AS out_units
+            ${inUseSql} AS in_use, ${outSql} AS out_units, ${bookedNowSql} AS booked_now
             FROM assets a LEFT JOIN departments d ON d.id = a.department_id ORDER BY a.type, a.name`);
         res.json(rows.map(withUnits));
     }));
@@ -78,7 +91,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         const b = req.body, type = TYPES.includes(b.type) ? b.type : 'equipment';
         if (!b.name || !String(b.name).trim()) return E(res, 400, 'Name is required');
         const status = STATUSES.includes(b.status) ? b.status : 'Available';
-        const qty = type === 'equipment' ? (b.quantity === undefined || b.quantity === '' ? 1 : parseInt(b.quantity, 10)) : 1;
+        const qty = MULTI.includes(type) ? (b.quantity === undefined || b.quantity === '' ? 1 : parseInt(b.quantity, 10)) : 1;
         if (!(qty >= 1 && qty <= 9999)) return E(res, 400, 'Quantity must be a whole number from 1 to 9999');
         let image = null;
         if (b.image_url) { image = cleanImage(b.image_url); if (!image) return E(res, 400, BAD_IMG); }
@@ -116,11 +129,12 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         }
         if ('type' in u && !TYPES.includes(u.type)) return E(res, 400, 'Invalid type');
         const used = await countInUse(a.id), type = u.type || a.type;
-        if (type !== 'equipment') { if (a.type === 'equipment' && used) return E(res, 400, 'This item has open loans. Close them before changing its type.'); if ('type' in u || 'quantity' in u) u.quantity = 1; }
+        if (!MULTI.includes(type)) { if (a.type === 'equipment' && used) return E(res, 400, 'This item has open loans. Close them before changing its type.'); if ('type' in u || 'quantity' in u) u.quantity = 1; }
         else if ('quantity' in u || 'type' in u) {
             const n = u.quantity === undefined || u.quantity === null ? a.quantity : parseInt(u.quantity, 10);
             if (!(n >= 1 && n <= 9999)) return E(res, 400, 'Quantity must be a whole number from 1 to 9999');
-            if (n < used) return E(res, 400, `${used} unit(s) are currently reserved or borrowed. Quantity cannot go below that.`);
+            const need = type === 'equipment' ? used : await peakFuture(a.id);
+            if (n < need) return E(res, 400, `${need} unit(s) are reserved, borrowed or booked at the same time. Quantity cannot go below that.`);
             u.quantity = n;
         }
         const keys = Object.keys(u);
@@ -170,16 +184,21 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
             issue: { mgr: true, from: 'requested', status: 'checked_out', set: 'issued_at = NOW(), handler_id = ?' },
             reject: { mgr: true, from: 'requested', status: 'rejected' },
             return: { mgr: true, from: 'checked_out', status: 'returned', set: 'returned_at = NOW(), returned_by = ?' },
-            cancel: { from: 'requested', status: 'cancelled' }
+            cancel: { from: 'requested', status: 'cancelled' },
+            undo: { mgr: true, from: 'returned', status: 'checked_out', set: 'returned_at = NULL, returned_by = NULL' } // a return scanned by mistake
         }[action];
         if (!T || loan.status !== T.from) return { error: 'That action is not available for this loan', code: 400 };
         if (T.mgr ? !mgr : !(loan.user_id === user.id || mgr)) return { error: 'Not allowed', code: 403 };
-        const [r] = await db.query(`UPDATE loans SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ?`, [T.status, ...(T.set ? [user.id] : []), loan.id, T.from]);
+        if (action === 'undo') {
+            if (!loan.returned_at || Date.now() - new Date(loan.returned_at).getTime() > 15 * 60 * 1000) return { error: 'A return can only be undone within 15 minutes', code: 400 };
+            if (await countInUse(a.id) >= a.quantity) return { error: 'That unit was already given to someone else', code: 409 };
+        }
+        const [r] = await db.query(`UPDATE loans SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ?`, [T.status, ...(T.set && T.set.includes('?') ? [user.id] : []), loan.id, T.from]);
         if (!r.affectedRows) return { error: 'This request was already updated. Refresh and try again.', code: 409 };
         await syncStatus(a.id);
         if (loan.user_id !== user.id) await notify(loan.user_id, `${a.name}: ${T.status.replace('_', ' ')}`, 'requests.html');
         await audit(user, action, 'loan', loan.id, `${loan.code} ${a.name}`);
-        return { message: { issue: 'Item issued. Proof recorded.', reject: 'Request rejected', return: 'Return confirmed. Proof recorded.', cancel: 'Request cancelled' }[action] };
+        return { message: { issue: 'Item issued. Proof recorded.', reject: 'Request rejected', return: 'Returned. The loan is finished and the proof is recorded.', cancel: 'Request cancelled', undo: 'Return undone. The item is marked as borrowed again.' }[action] };
     }
     app.post('/api/loans', wrap(async (req, res) => {
         const a = await getAsset(req.body.asset_id);
@@ -228,7 +247,8 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         if (!l) return E(res, 404, 'Not found');
         const a = await getAsset(l.asset_id);
         if (l.user_id !== req.user.id && !isMgr(req.user, a)) return E(res, 403, 'Not allowed');
-        res.json({ ...(await qrPayload(l.code)), title: a.name, subtitle: `Loan · ${l.status.replace('_', ' ')}`, kind: 'loan' });
+        const ret = l.status === 'checked_out'; // once the item is borrowed, its QR becomes the return QR
+        res.json({ ...(await qrPayload(l.code, ret ? 'return' : null)), title: a.name, subtitle: ret ? 'Return QR · show this to the custodian when you hand it back' : `Loan · ${l.status.replace('_', ' ')}`, kind: 'loan', purpose: ret ? 'return' : 'borrow' });
     }));
 
     // ---- Bookings (rooms, labs, facilities, services): request -> approve -> check in (availed) ----
@@ -256,8 +276,9 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         if (!(new Date(end_time) > new Date(start_time)) || new Date(start_time) < new Date()) return E(res, 400, 'Pick a valid future time range');
         const code = await newCode('BK', 'bookings');
         const out = await withAssetLock(a.id, async q => {
-            const clash = await q("SELECT id FROM bookings WHERE asset_id = ? AND status IN ('pending','approved','checked_in') AND start_time < ? AND end_time > ?", [a.id, end_time, start_time]);
-            if (clash.length) return { err: 'That time slot is already taken' };
+            const [fresh] = await q('SELECT quantity FROM assets WHERE id = ?', [a.id]);
+            const qty = (fresh && fresh.quantity) || 1;
+            if (await peakInSlot(q, a.id, start_time, end_time) >= qty) return { err: qty > 1 ? `All ${qty} are already booked for that time` : 'That time slot is already taken' };
             const [row] = await q('INSERT INTO bookings (code, asset_id, user_id, start_time, end_time, purpose) VALUES (?,?,?,?,?,?) RETURNING id', [code, a.id, req.user.id, start_time, end_time, (purpose || '').slice(0, 255)]);
             return { id: row.id };
         });
@@ -304,7 +325,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         const u = req.user;
         if (f.kind === 'asset') {
             const [[a]] = await db.query(`SELECT a.*, d.name AS department_name, (SELECT full_name FROM users WHERE id = a.manager_id) AS manager_name,
-                (SELECT ROUND(AVG(stars),1) FROM feedback f WHERE f.asset_id = a.id) AS avg_rating, ${inUseSql} AS in_use
+                (SELECT ROUND(AVG(stars),1) FROM feedback f WHERE f.asset_id = a.id) AS avg_rating, ${inUseSql} AS in_use, ${bookedNowSql} AS booked_now
                 FROM assets a LEFT JOIN departments d ON d.id = a.department_id WHERE a.id = ?`, [f.row.id]);
             return res.json({ kind: 'asset', code: a.code, asset: withUnits(a), actions: [] });
         }

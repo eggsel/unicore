@@ -16,10 +16,10 @@ $('#tabs').innerHTML=TABS.map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).jo
 $$('#tabs button').forEach(b=>b.onclick=()=>show(b.dataset.t));
 function show(t){$$('#tabs button').forEach(b=>b.className=b.dataset.t===t?'active':'ghost');$$('.pane').forEach(p=>p.hidden=p.id!=='p-'+t);({my:loadMy,sup:loadSup,desk:loadDesk})[t]()}
 const act=(url,method,body,done)=>run(async()=>{const d=await api(url,{method,body});toast(d.message||'Done');done()});
-const qrBtn=(k,id)=>`<button class="sm ghost" onclick="run(()=>qrModal('${k}',${id}))">${ic('qr',13)} QR</button>`;
+const qrBtn=(k,id,l='QR')=>`<button class="sm ghost" onclick="run(()=>qrModal('${k}',${id}))">${ic('qr',13)} ${l}</button>`;
 async function loadMy(){
   const [l,b,c]=await Promise.all([api('/api/loans'),api('/api/bookings'),api('/api/clearance')]);
-  tbl('#myl',[['Item',x=>esc(x.asset_name)],['Code',x=>`<b>${x.code}</b>`],['Due',x=>(x.due_date||'').slice(0,10)],['Status',x=>chip(x.status,'s-'+x.status)+(x.overdue?' '+chip('overdue','p-urgent'):'')],['Proof',x=>qrBtn('loans',x.id)+(x.status==='requested'?` <button class="sm danger" onclick="act('/api/loans/${x.id}','PATCH',{action:'cancel'},loadMy)">Cancel</button>`:'')]],l,'No loans yet. Borrow equipment from the Assets page.');
+  tbl('#myl',[['Item',x=>esc(x.asset_name)],['Code',x=>`<b>${x.code}</b>`],['Due',x=>(x.due_date||'').slice(0,10)],['Status',x=>chip(x.status,'s-'+x.status)+(x.overdue?' '+chip('overdue','p-urgent'):'')],['Proof',x=>qrBtn('loans',x.id,x.status==='checked_out'?'Return QR':'QR')+(x.status==='requested'?` <button class="sm danger" onclick="act('/api/loans/${x.id}','PATCH',{action:'cancel'},loadMy)">Cancel</button>`:'')]],l,'No loans yet. Borrow equipment from the Assets page.');
   tbl('#myb',[['Resource',x=>esc(x.asset_name)],['Code',x=>`<b>${x.code}</b>`],['When',x=>fmt(x.start_time)+' → '+fmt(x.end_time)],['Status',x=>chip(x.status,'s-'+x.status)],['Proof',x=>qrBtn('bookings',x.id)+(['pending','approved'].includes(x.status)?` <button class="sm danger" onclick="act('/api/bookings/${x.id}','PATCH',{action:'cancel'},loadMy)">Cancel</button>`:'')]],b,'No bookings yet.');
   $('#clr').innerHTML=(c.outstanding.length?`<p>Unreturned items: ${c.outstanding.map(o=>esc(o.name)).join(', ')}</p>`:'<p>No unreturned equipment.</p>')+c.requests.map(r=>`<div class="meta">${fmt(r.created_at)} ${chip(r.status,'s-'+r.status)}</div>`).join('')+'<button onclick="act(\'/api/clearance\',\'POST\',{},loadMy)">Request clearance</button>';
 }
