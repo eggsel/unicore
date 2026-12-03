@@ -72,10 +72,11 @@ function render(d,note){
      <a class="btn sm ghost" href="reports.html?asset=${a.id}">Report an issue</a><a class="btn sm ghost" href="feedback.html?asset=${a.id}">Leave feedback</a></div></div>`;return}
   const when=d.kind==='booking'?`<div class="meta">${fmt(d.start_time)} → ${fmt(d.end_time)}${d.purpose?' · '+esc(d.purpose):''}</div>`:`<div class="meta">Due ${(d.due_date||'').slice(0,10)} ${d.overdue?chip('overdue','p-urgent'):''}</div>`;
   $('#res').innerHTML=`<div class="card">${note?`<p><b>${esc(note)}</b></p>`:''}<div class="row" style="justify-content:space-between"><div><span class="meta">${d.kind==='loan'?'Loan proof':'Booking proof'} · <b>${d.code}</b></span><h3 style="margin:2px 0">${esc(d.asset.name)}</h3></div>${chip(d.status,'s-'+d.status)}</div>
-   <div>${esc(d.person.full_name)} <span class="meta">${esc(d.person.id_number)}</span></div>${when}
+   <div>${esc(d.person.full_name)} <span class="meta">${esc(d.person.id_number)}</span></div>${when}${d.reject_reason?`<p><b>Rejected. Reason:</b> ${esc(d.reject_reason)}</p>`:''}
    <ul class="timeline">${d.timeline.map(t=>`<li class="${t.at?'':'off'}"><b>${t.label}</b> ${t.at?`<span class="meta">${fmt(t.at)}${t.by?' · by '+esc(t.by):''}</span>`:'<span class="meta">not yet</span>'}</li>`).join('')}</ul>
    <div class="row">${d.actions.map(a=>`<button class="${a==='reject'||a==='cancel'?'danger':''}" onclick="doAct('${d.code}','${a}')">${LBL[a]}</button>`).join('')||'<span class="meta">No action needed.</span>'}</div></div>`;
 }
-const doAct=(c,a)=>run(async()=>{toast((await api(`/api/scan/${encodeURIComponent(c)}/action`,{method:'POST',body:{action:a}})).message);lookup(c)});
+const doAct=(c,a)=>{if(a==='reject')return rejectDialog(`/api/scan/${encodeURIComponent(c)}/action`,'POST',{action:'reject'},()=>lookup(c));
+  return run(async()=>{toast((await api(`/api/scan/${encodeURIComponent(c)}/action`,{method:'POST',body:{action:a}})).message);lookup(c)})};
 if(qs('c'))lookup(qs('c'),qs('do'));
 </script></body></html>

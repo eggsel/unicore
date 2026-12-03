@@ -28,6 +28,21 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         FROM bookings b WHERE b.asset_id = ? AND b.status IN ('pending','approved','checked_in') AND b.end_time > NOW()) t`, [id]))[0].n;
     const inUseSql = `(SELECT COUNT(*) FROM loans l WHERE l.asset_id = a.id AND l.status IN ('requested','checked_out'))`;
     const outSql = `(SELECT COUNT(*) FROM loans l WHERE l.asset_id = a.id AND l.status = 'checked_out')`;
+    // When is every unit of a room / lab free again? null when at least one unit is free right now.
+    // Only the end of a booking can free a unit, so the answer is "now" or the first booking end after which a unit is open.
+    function nextFree(bookings, qty) {
+        const now = Date.now(), list = (bookings || []).map(b => [new Date(b.start_time).getTime(), new Date(b.end_time).getTime()]);
+        const busy = t => list.filter(([s, e]) => s <= t && e > t).length;
+        if (busy(now) < qty) return null;
+        for (const t of list.map(x => x[1]).filter(e => e > now).sort((x, y) => x - y)) if (busy(t) < qty) return new Date(t).toISOString();
+        return null;
+    }
+    async function withFreeAt(rows) {
+        const ids = rows.filter(r => BOOKABLE.includes(r.type) && !['Under Maintenance', 'Decommissioned'].includes(r.status)).map(r => r.id);
+        if (!ids.length) return rows;
+        const live = await dq("SELECT asset_id, start_time, end_time FROM bookings WHERE asset_id = ANY(?) AND status IN ('pending','approved','checked_in') AND end_time > NOW()", [ids]);
+        return rows.map(r => ids.includes(r.id) ? { ...r, free_at: nextFree(live.filter(b => b.asset_id === r.id), r.quantity || 1) } : r);
+    }
     const withUnits = r => {
         const q = r.quantity || 1, blocked = ['Under Maintenance', 'Decommissioned'].includes(r.status);
         const used = r.type === 'equipment' ? (r.in_use || 0) : (r.booked_now || 0); // labs / rooms: bookings happening right now
@@ -84,7 +99,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
             (SELECT COUNT(*) FROM reports r WHERE r.asset_id = a.id AND r.status NOT IN ('resolved','dismissed')) AS open_reports,
             ${inUseSql} AS in_use, ${outSql} AS out_units, ${bookedNowSql} AS booked_now
             FROM assets a LEFT JOIN departments d ON d.id = a.department_id ORDER BY a.type, a.name`);
-        res.json(rows.map(withUnits));
+        res.json(await withFreeAt(rows.map(withUnits)));
     }));
     app.get('/api/assets/next-code', requireRole(...MGR), wrap(async (req, res) => res.json({ code: await nextAssetCode(req.query.type) })));
     app.post('/api/assets', requireRole('admin', 'custodian'), wrap(async (req, res) => {
@@ -178,26 +193,28 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     }));
 
     // ---- Loans: request -> issue (scan) -> return (scan). Not anonymous. One loan = one unit. ----
-    async function loanAction(user, loan, action) {
+    async function loanAction(user, loan, action, reason) {
         const a = await getAsset(loan.asset_id), mgr = isMgr(user, a);
         const T = {
             issue: { mgr: true, from: 'requested', status: 'checked_out', set: 'issued_at = NOW(), handler_id = ?' },
-            reject: { mgr: true, from: 'requested', status: 'rejected' },
+            reject: { mgr: true, from: 'requested', status: 'rejected', set: 'reject_reason = ?' },
             return: { mgr: true, from: 'checked_out', status: 'returned', set: 'returned_at = NOW(), returned_by = ?' },
             cancel: { from: 'requested', status: 'cancelled' },
             undo: { mgr: true, from: 'returned', status: 'checked_out', set: 'returned_at = NULL, returned_by = NULL' } // a return scanned by mistake
         }[action];
         if (!T || loan.status !== T.from) return { error: 'That action is not available for this loan', code: 400 };
         if (T.mgr ? !mgr : !(loan.user_id === user.id || mgr)) return { error: 'Not allowed', code: 403 };
+        let why = '';
+        if (action === 'reject') { why = String(reason || '').trim().slice(0, 200); if (why.length < 3) return { error: 'Please write a reason for rejecting this request', code: 400 }; }
         if (action === 'undo') {
             if (!loan.returned_at || Date.now() - new Date(loan.returned_at).getTime() > 15 * 60 * 1000) return { error: 'A return can only be undone within 15 minutes', code: 400 };
             if (await countInUse(a.id) >= a.quantity) return { error: 'That unit was already given to someone else', code: 409 };
         }
-        const [r] = await db.query(`UPDATE loans SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ?`, [T.status, ...(T.set && T.set.includes('?') ? [user.id] : []), loan.id, T.from]);
+        const [r] = await db.query(`UPDATE loans SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ?`, [T.status, ...(action === 'reject' ? [why] : T.set && T.set.includes('?') ? [user.id] : []), loan.id, T.from]);
         if (!r.affectedRows) return { error: 'This request was already updated. Refresh and try again.', code: 409 };
         await syncStatus(a.id);
-        if (loan.user_id !== user.id) await notify(loan.user_id, `${a.name}: ${T.status.replace('_', ' ')}`, 'requests.html');
-        await audit(user, action, 'loan', loan.id, `${loan.code} ${a.name}`);
+        if (loan.user_id !== user.id) await notify(loan.user_id, (action === 'reject' ? `${a.name}: request rejected. Reason: ${why}` : `${a.name}: ${T.status.replace('_', ' ')}`).slice(0, 250), 'requests.html');
+        await audit(user, action, 'loan', loan.id, `${loan.code} ${a.name}${why ? ' | ' + why : ''}`.slice(0, 245));
         return { message: { issue: 'Item issued. Proof recorded.', reject: 'Request rejected', return: 'Returned. The loan is finished and the proof is recorded.', cancel: 'Request cancelled', undo: 'Return undone. The item is marked as borrowed again.' }[action] };
     }
     app.post('/api/loans', wrap(async (req, res) => {
@@ -239,7 +256,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     app.patch('/api/loans/:id', wrap(async (req, res) => {
         const [[l]] = await db.query('SELECT * FROM loans WHERE id = ?', [req.params.id]);
         if (!l) return E(res, 404, 'Not found');
-        const r = await loanAction(req.user, l, req.body.action);
+        const r = await loanAction(req.user, l, req.body.action, req.body.reason);
         r.error ? E(res, r.code, r.error) : res.json(r);
     }));
     app.get('/api/loans/:id/qr', wrap(async (req, res) => {
@@ -252,20 +269,22 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     }));
 
     // ---- Bookings (rooms, labs, facilities, services): request -> approve -> check in (availed) ----
-    async function bookingAction(user, b, action) {
+    async function bookingAction(user, b, action, reason) {
         const a = await getAsset(b.asset_id), mgr = isMgr(user, a);
         const T = {
             approve: { mgr: true, from: ['pending'], status: 'approved', set: 'approved_by = ?, approved_at = NOW()' },
-            reject: { mgr: true, from: ['pending'], status: 'rejected' },
+            reject: { mgr: true, from: ['pending'], status: 'rejected', set: 'reject_reason = ?' },
             checkin: { mgr: true, from: ['approved'], status: 'checked_in', set: 'checked_in_by = ?, checked_in_at = NOW()' },
             cancel: { from: ['pending', 'approved'], status: 'cancelled' }
         }[action];
         if (!T || !T.from.includes(b.status)) return { error: 'That action is not available for this booking', code: 400 };
         if (T.mgr ? !mgr : !(b.user_id === user.id || mgr)) return { error: 'Not allowed', code: 403 };
-        const [r] = await db.query(`UPDATE bookings SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ANY(?)`, [T.status, ...(T.set ? [user.id] : []), b.id, T.from]);
+        let why = '';
+        if (action === 'reject') { why = String(reason || '').trim().slice(0, 200); if (why.length < 3) return { error: 'Please write a reason for rejecting this booking', code: 400 }; }
+        const [r] = await db.query(`UPDATE bookings SET status = ?${T.set ? ', ' + T.set : ''} WHERE id = ? AND status = ANY(?)`, [T.status, ...(action === 'reject' ? [why] : T.set ? [user.id] : []), b.id, T.from]);
         if (!r.affectedRows) return { error: 'This booking was already updated. Refresh and try again.', code: 409 };
-        if (b.user_id !== user.id) await notify(b.user_id, `Your booking of ${a.name}: ${T.status.replace('_', ' ')}`, 'requests.html');
-        await audit(user, action, 'booking', b.id, `${b.code} ${a.name}`);
+        if (b.user_id !== user.id) await notify(b.user_id, (action === 'reject' ? `Your booking of ${a.name} was rejected. Reason: ${why}` : `Your booking of ${a.name}: ${T.status.replace('_', ' ')}`).slice(0, 250), 'requests.html');
+        await audit(user, action, 'booking', b.id, `${b.code} ${a.name}${why ? ' | ' + why : ''}`.slice(0, 245));
         return { message: { approve: 'Booking approved', reject: 'Booking rejected', checkin: 'Checked in. Proof of availing recorded.', cancel: 'Booking cancelled' }[action] };
     }
     app.post('/api/bookings', wrap(async (req, res) => {
@@ -299,7 +318,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     app.patch('/api/bookings/:id', wrap(async (req, res) => {
         const [[b]] = await db.query('SELECT * FROM bookings WHERE id = ?', [req.params.id]);
         if (!b) return E(res, 404, 'Not found');
-        const r = await bookingAction(req.user, b, req.body.action);
+        const r = await bookingAction(req.user, b, req.body.action, req.body.reason);
         r.error ? E(res, r.code, r.error) : res.json(r);
     }));
     app.get('/api/bookings/:id/qr', wrap(async (req, res) => {
@@ -327,23 +346,23 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
             const [[a]] = await db.query(`SELECT a.*, d.name AS department_name, (SELECT full_name FROM users WHERE id = a.manager_id) AS manager_name,
                 (SELECT ROUND(AVG(stars),1) FROM feedback f WHERE f.asset_id = a.id) AS avg_rating, ${inUseSql} AS in_use, ${bookedNowSql} AS booked_now
                 FROM assets a LEFT JOIN departments d ON d.id = a.department_id WHERE a.id = ?`, [f.row.id]);
-            return res.json({ kind: 'asset', code: a.code, asset: withUnits(a), actions: [] });
+            return res.json({ kind: 'asset', code: a.code, asset: (await withFreeAt([withUnits(a)]))[0], actions: [] });
         }
         const l = f.row, a = await getAsset(l.asset_id), mgr = isMgr(u, a);
         if (l.user_id !== u.id && !mgr) return E(res, 403, 'This proof belongs to someone else');
         const [[who]] = await db.query('SELECT full_name, id_number FROM users WHERE id = ?', [l.user_id]);
         const asset = { id: a.id, name: a.name, code: a.code, type: a.type, location: a.location };
-        if (f.kind === 'loan') return res.json({ kind: 'loan', code: l.code, status: l.status, asset, person: who, due_date: l.due_date, overdue: l.status === 'checked_out' && l.due_date && new Date(l.due_date) < new Date(new Date().toDateString()),
+        if (f.kind === 'loan') return res.json({ kind: 'loan', code: l.code, status: l.status, reject_reason: l.reject_reason, asset, person: who, due_date: l.due_date, overdue: l.status === 'checked_out' && l.due_date && new Date(l.due_date) < new Date(new Date().toDateString()),
             timeline: [{ label: 'Requested', at: l.created_at }, { label: 'Borrowed (issued)', at: l.issued_at, by: await nm(l.handler_id) }, { label: 'Returned', at: l.returned_at, by: await nm(l.returned_by) }],
             actions: mgr ? (l.status === 'requested' ? ['issue', 'reject'] : l.status === 'checked_out' ? ['return'] : []) : (l.status === 'requested' ? ['cancel'] : []) });
-        res.json({ kind: 'booking', code: l.code, status: l.status, asset, person: who, start_time: l.start_time, end_time: l.end_time, purpose: l.purpose,
+        res.json({ kind: 'booking', code: l.code, status: l.status, reject_reason: l.reject_reason, asset, person: who, start_time: l.start_time, end_time: l.end_time, purpose: l.purpose,
             timeline: [{ label: 'Requested', at: l.created_at }, { label: 'Approved', at: l.approved_at, by: await nm(l.approved_by) }, { label: 'Availed (checked in)', at: l.checked_in_at, by: await nm(l.checked_in_by) }],
             actions: mgr ? (l.status === 'pending' ? ['approve', 'reject'] : l.status === 'approved' ? ['checkin'] : []) : (['pending', 'approved'].includes(l.status) ? ['cancel'] : []) });
     }));
     app.post('/api/scan/:code/action', wrap(async (req, res) => {
         const f = await resolve(req.params.code);
         if (!f || f.kind === 'asset') return E(res, 404, 'No loan or booking matches that code');
-        const r = f.kind === 'loan' ? await loanAction(req.user, f.row, req.body.action) : await bookingAction(req.user, f.row, req.body.action);
+        const r = f.kind === 'loan' ? await loanAction(req.user, f.row, req.body.action, req.body.reason) : await bookingAction(req.user, f.row, req.body.action, req.body.reason);
         r.error ? E(res, r.code, r.error) : res.json(r);
     }));
 

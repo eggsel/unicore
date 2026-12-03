@@ -97,12 +97,23 @@ async function upload(files){const media=[];for(const f of [...files].slice(0,4)
   const u=await api('/api/upload-url',{method:'POST',body:{filename:f.name,content_type:f.type}});
   const fd=new FormData();fd.append('cacheControl','3600');fd.append('',f);
   const r=await fetch(u.signedUrl,{method:'PUT',body:fd});if(!r.ok)throw new Error('Upload failed for '+f.name);media.push({type:u.type,url:u.url})}return media}
+// Rejecting a loan or booking request: the person must give a reason, and the requester gets to read it
+const REJECT_REASONS=['That item is not available on those dates.','The item is under maintenance.','The room is reserved for a school activity.','The details are incomplete. Please request again.'];
+function rejectDialog(url,method,body,done){
+  window._rj={url,method,body,done};
+  modal(`<h3>Reject this request</h3><p class="meta">The person who asked will see this reason.</p>
+   <select id="rj_q" onchange="if(this.value)$('#rj_t').value=this.value"><option value="">Quick reasons...</option>${REJECT_REASONS.map(r=>`<option>${esc(r)}</option>`).join('')}</select>
+   <textarea id="rj_t" rows="3" maxlength="200" placeholder="Reason for rejecting (required)"></textarea>
+   <button class="danger" onclick="sendReject()">Reject request</button>`);
+}
+const sendReject=()=>run(async()=>{const r=$('#rj_t').value.trim();if(r.length<3)throw new Error('Please write a reason first');
+  const j=window._rj,d=await api(j.url,{method:j.method,body:{...j.body,reason:r}});$('#md').close();toast(d.message||'Rejected');if(j.done)j.done()});
 // QR proof modal for assets, loans and bookings
 let _qr=null;
 const printQr=()=>{if(_qr)printHtml(`<div style="max-width:300px;margin:auto">${_qr.svg}</div><h3>${esc(_qr.title)}</h3><b>${esc(_qr.code)}</b>`)};
 async function qrModal(kind,id){const d=await api(`/api/${kind}/${id}/qr`);_qr=d;
   modal(`<h3 style="margin:0">${esc(d.title)}</h3><div class="meta">${esc(d.subtitle||'')}</div><div class="qrbox" id="qrbox">${d.svg}</div>
-  <div style="text-align:center"><b>${esc(d.code)}</b><div class="meta">${kind==='assets'?'Asset ID label. Scan to see details, borrow, report or leave feedback.':'Proof of transaction. Staff scan it to record borrowing, returning or availing.'}</div></div>
+  <div style="text-align:center"><b>${esc(d.code)}</b><div class="meta">${kind==='assets'?'Asset ID label. Scan to see details, borrow, report or leave feedback.':d.purpose==='return'?'RETURN QR. Show this to the custodian when you hand the item back. When they scan it, the loan is marked returned and finished.':'Proof of transaction. Staff scan it to record borrowing, returning or availing.'}</div></div>
   <p class="row"><button class="sm" onclick="printQr()">${ic('printer',14)} Print</button></p>`)}
 const LOGO='<svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#168a3e" stroke="#1d3f99" stroke-width="3.5"/><path d="M9 21l15-7 15 7-15 7z" fill="#fff"/><path d="M16 25v6c4 3 12 3 16 0v-6" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M38 21v9" stroke="#f7b500" stroke-width="2.6"/><circle cx="38" cy="31.5" r="2.4" fill="#f7b500"/></svg>';
 window.searchHook=null;

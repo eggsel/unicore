@@ -120,6 +120,7 @@ CREATE TABLE loans (
     returned_by INT REFERENCES users(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested','checked_out','returned','rejected','cancelled')),
     due_date DATE,
+    reject_reason VARCHAR(255),                       -- why a request was rejected (shown to the requester)
     issued_at TIMESTAMPTZ,
     returned_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -136,6 +137,7 @@ CREATE TABLE bookings (
     start_time TIMESTAMPTZ NOT NULL,
     end_time TIMESTAMPTZ NOT NULL,
     purpose VARCHAR(255),
+    reject_reason VARCHAR(255),                       -- why a booking was rejected (shown to the requester)
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled','checked_in')),
     approved_by INT REFERENCES users(id) ON DELETE SET NULL,
     approved_at TIMESTAMPTZ,

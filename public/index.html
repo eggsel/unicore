@@ -50,6 +50,10 @@ function units(a){
   const note=blocked?esc(a.status):(eq?([out?out+' borrowed':'',res?res+' reserved':''].filter(Boolean).join(' · ')||(q>1?'all units free':'')):(a.booked_now?a.booked_now+' in use right now':'all free right now'));
   return `<div class="unitline"><b>${blocked?'Not available':av+' of '+q+(eq?' available':' free now')}</b><div class="ubar ${av&&!blocked?'':'none'}"><i style="width:${blocked?0:Math.round(av/q*100)}%"></i></div><span class="meta">${note}</span></div>`;
 }
+// Rooms, labs and other bookable assets that are fully booked right now: say when they are free again
+const freeNote=a=>a.free_at?`<div class="unitline">${ic('clock',14)} <b>${(a.quantity||1)>1?'All '+a.quantity+' are booked right now':'Booked right now'}</b><span class="meta">Free again at ${fmt(a.free_at)}</span></div>`:'';
+const loc=d=>{const t=new Date(d);t.setMinutes(t.getMinutes()-t.getTimezoneOffset());return t.toISOString().slice(0,16)};
+const useFree=id=>{const a=assets.find(x=>x.id===id);if(!a||!a.free_at)return;$('#bs').value=loc(a.free_at);$('#be').value=loc(new Date(new Date(a.free_at).getTime()+36e5))};
 function render(){
   $('#stats').innerHTML=STAT.map(s=>`<div class="stat click ${F.status===s?'on':''}" onclick="setP(F.status==='${s}'?'':'status','${s}')"><b>${assets.filter(a=>a.status===s).length}</b>${s}</div>`).join('');
   const list=filtered();$('#count').textContent=`Showing ${list.length} of ${assets.length} assets`;
@@ -58,7 +62,7 @@ function render(){
     <div class="lbody">
      <div class="lhead"><h3><a href="feedback.html?asset=${a.id}">${esc(a.name)}</a> <span class="meta" style="font:12px sans-serif">${esc(a.code)}</span></h3><span class="chip ${cls(a.status)}">${a.status}</span></div>
      <div>${stars(a.avg_rating)} <b>${a.avg_rating??'–'}</b> <span class="meta">(${a.rating_count} review${a.rating_count==1?'':'s'})</span></div>
-     ${units(a)}
+     ${units(a)}${freeNote(a)}
      <div class="tags"><span class="tag">${TL[a.type]||a.type}</span>${a.department_name?`<span class="tag">${esc(a.department_name)}</span>`:''}${a.maintenance_due?'<span class="tag" style="background:#fdecc8;color:#5a3b00">Maintenance due</span>':''}${a.open_reports?`<span class="tag" style="background:#e5dcfb;color:#2e1a66">${a.open_reports} open report${a.open_reports>1?'s':''}</span>`:''}</div>
      <div class="ver">${a.manager_name?ic('check',16)+' Managed by '+esc(a.manager_name):'<span class="meta">No manager assigned</span>'}</div>
      <div class="det">${ic('pin',14)} <b>${esc(a.location||'No location')}</b></div>
@@ -148,7 +152,7 @@ const saveEdit=id=>run(async()=>{
 const borrow=id=>{const a=assets.find(x=>x.id===id);if(!a)return;modal(`<h3>Borrow ${esc(a.name)}</h3><p class="meta">${a.available_units} of ${a.quantity} available. Borrowing is recorded under your real name. You will get a QR code to show the custodian.</p><label class="meta">Return date</label><input id="bd" type="date" min="${new Date().toISOString().slice(0,10)}"><button onclick="doBorrow(${id})">Request to borrow</button>`)};
 const doBorrow=id=>run(async()=>{if(!$('#bd').value)throw new Error('Choose a return date');const d=await api('/api/loans',{method:'POST',body:{asset_id:id,due_date:$('#bd').value}});refresh(true);toast(d.message);await qrModal('loans',d.id)});
 async function book(id){const a=assets.find(x=>x.id===id);if(!a)return;const s=await api('/api/bookings?asset_id='+id);
-  modal(`<h3>Book ${esc(a.name)}</h3>${(a.quantity||1)>1?`<p class="meta">${a.quantity} ${a.type==='lab'?'labs':'rooms'} in total. You can book a time slot while at least one is still free.</p>`:''}<div class="meta">Upcoming bookings</div>${s.map(b=>`<div class="meta">${fmt(b.start_time)} → ${fmt(b.end_time)} ${chip(b.status,'s-'+b.status)}</div>`).join('')||'<div class="meta">None yet. All free.</div>'}
+  modal(`<h3>Book ${esc(a.name)}</h3>${a.free_at?`<p><b>${ic('clock',14)} ${(a.quantity||1)>1?'All '+a.quantity+' are booked right now.':'Booked right now.'} Free again at ${fmt(a.free_at)}.</b> <button type="button" class="sm" onclick="useFree(${id})">Use this time</button></p>`:''}${(a.quantity||1)>1?`<p class="meta">${a.quantity} ${a.type==='lab'?'labs':'rooms'} in total. You can book a time slot while at least one is still free.</p>`:''}<div class="meta">Upcoming bookings</div>${s.map(b=>`<div class="meta">${fmt(b.start_time)} → ${fmt(b.end_time)} ${chip(b.status,'s-'+b.status)}</div>`).join('')||'<div class="meta">None yet. All free.</div>'}
    <label class="meta">Start</label><input type="datetime-local" id="bs"><label class="meta">End</label><input type="datetime-local" id="be"><input id="bp" placeholder="Purpose"><button onclick="doBook(${id})">Request booking</button>`)}
 const iso=v=>{const d=new Date(v);if(isNaN(d))throw new Error('Pick a start and end time');return d.toISOString()};
 const doBook=id=>run(async()=>{const d=await api('/api/bookings',{method:'POST',body:{asset_id:id,start_time:iso($('#bs').value),end_time:iso($('#be').value),purpose:$('#bp').value}});toast(d.message);await qrModal('bookings',d.id)});
