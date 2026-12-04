@@ -287,8 +287,15 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         await audit(user, action, 'booking', b.id, `${b.code} ${a.name}${why ? ' | ' + why : ''}`.slice(0, 245));
         return { message: { approve: 'Booking approved', reject: 'Booking rejected', checkin: 'Checked in. Proof of availing recorded.', cancel: 'Booking cancelled' }[action] };
     }
+    // Booking time arranging: "peak" = how many bookings overlap at the busiest moment inside [s, e) (times in ms).
+    // A booking fits when the peak is below the quantity. If it does not fit, first-fit finds the earliest start that does.
+    const bkPeak = (list, s, e) => Math.max(0, ...[s, ...list.map(b => b.s).filter(x => x > s && x < e)].map(t => list.filter(b => b.s <= t && b.e > t).length));
+    const bkFirstFit = (list, qty, s, dur) => {
+        for (const c of [s, ...list.map(b => b.e).filter(x => x > s).sort((x, y) => x - y)]) if (bkPeak(list, c, c + dur) < qty) return c;
+        return Math.max(s, ...list.map(b => b.e));
+    };
     app.post('/api/bookings', wrap(async (req, res) => {
-        const { asset_id, start_time, end_time, purpose } = req.body;
+        const { asset_id, start_time, end_time, purpose, auto_arrange } = req.body;
         const a = await getAsset(asset_id);
         if (!a || !BOOKABLE.includes(a.type)) return E(res, 400, 'This resource cannot be booked');
         if (['Under Maintenance', 'Decommissioned'].includes(a.status)) return E(res, 400, 'Resource is unavailable');
@@ -297,13 +304,20 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         const out = await withAssetLock(a.id, async q => {
             const [fresh] = await q('SELECT quantity FROM assets WHERE id = ?', [a.id]);
             const qty = (fresh && fresh.quantity) || 1;
-            if (await peakInSlot(q, a.id, start_time, end_time) >= qty) return { err: qty > 1 ? `All ${qty} are already booked for that time` : 'That time slot is already taken' };
-            const [row] = await q('INSERT INTO bookings (code, asset_id, user_id, start_time, end_time, purpose) VALUES (?,?,?,?,?,?) RETURNING id', [code, a.id, req.user.id, start_time, end_time, (purpose || '').slice(0, 255)]);
-            return { id: row.id };
+            const live = (await q("SELECT start_time, end_time FROM bookings WHERE asset_id = ? AND status IN ('pending','approved','checked_in') AND end_time > ?", [a.id, start_time]))
+                .map(b => ({ s: new Date(b.start_time).getTime(), e: new Date(b.end_time).getTime() }));
+            let s = new Date(start_time).getTime(), e = new Date(end_time).getTime(), moved = false;
+            if (bkPeak(live, s, e) >= qty) { // that time is full: no free unit
+                if (!auto_arrange) return { err: qty > 1 ? `All ${qty} are already booked for that time` : 'That time slot is already taken' };
+                const dur = e - s; s = bkFirstFit(live, qty, s, dur); e = s + dur; moved = true; // move to the next time a unit is free
+            }
+            const [row] = await q('INSERT INTO bookings (code, asset_id, user_id, start_time, end_time, purpose) VALUES (?,?,?,?,?,?) RETURNING id', [code, a.id, req.user.id, new Date(s), new Date(e), (purpose || '').slice(0, 255)]);
+            return { id: row.id, moved, start: new Date(s).toISOString(), end: new Date(e).toISOString() };
         });
         if (out.err) return E(res, 409, out.err);
         await notify(a.manager_id, `${req.user.full_name} requested to book ${a.name}`, 'requests.html');
-        res.status(201).json({ id: out.id, code, message: 'Booking requested. Show the QR code when you arrive.' });
+        res.status(201).json({ id: out.id, code, moved: out.moved, start_time: out.start, end_time: out.end,
+            message: out.moved ? 'That time was already full, so your booking was moved to the next free time. Show the QR code when you arrive.' : 'Booking requested. Show the QR code when you arrive.' });
     }));
     app.get('/api/bookings', wrap(async (req, res) => {
         if (req.query.asset_id) { // public schedule inside the app: times only, no names

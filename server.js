@@ -181,7 +181,7 @@ app.post('/api/login', limiter(10, 900000, req => String((req.body && req.body.l
     if (u.status === 'pending') return E(res, 403, 'Your email is verified. Your account is waiting for admin approval.');
     if (u.status === 'rejected') return E(res, 403, 'Your registration was rejected. Please contact the admin office.');
     if (u.status === 'banned') return E(res, 403, 'This account has been banned');
-    res.json({ success: true, token: signToken(u), user: { id: u.id, anon_name: u.anon_name, full_name: u.full_name, role: u.role, avatar: u.avatar } });
+    res.json({ success: true, token: signToken(u), user: { id: u.id, id_number: u.id_number, anon_name: u.anon_name, full_name: u.full_name, role: u.role, avatar: u.avatar } });
 }));
 
 app.post('/api/auth/verify-email', limiter(20, 900000), wrap(async (req, res) => {
@@ -238,10 +238,9 @@ app.get('/api/profile', wrap(async (req, res) => {
     res.json(p);
 }));
 app.put('/api/profile', wrap(async (req, res) => {
-    const { full_name, department, bio, avatar, email_notify } = req.body;
-    if (!full_name || !full_name.trim()) return E(res, 400, 'Name is required');
-    await db.query('UPDATE users SET full_name = ?, department = ?, bio = ?, avatar = ?, email_notify = ? WHERE id = ?',
-        [full_name.trim(), (department || '').slice(0, 100), (bio || '').slice(0, 255), (avatar || 'c0').slice(0, 8), email_notify !== false, req.user.id]);
+    const { department, bio, avatar, email_notify } = req.body; // full name and ID number are fixed after registration
+    await db.query('UPDATE users SET department = ?, bio = ?, avatar = ?, email_notify = ? WHERE id = ?',
+        [(department || '').slice(0, 100), (bio || '').slice(0, 255), (avatar || 'c0').slice(0, 8), email_notify !== false, req.user.id]);
     res.json({ message: 'Profile saved' });
 }));
 app.get('/api/notifications', wrap(async (req, res) => {

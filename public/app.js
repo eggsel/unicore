@@ -119,7 +119,8 @@ const LOGO='<svg width="44" height="44" viewBox="0 0 48 48" aria-hidden="true"><
 window.searchHook=null;
 function initNav(active){
   if(!token||!user){location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash));return false}
-  const items=[['index.html','Assets'],['reports.html','Reports'],['requests.html','Requests'],['feedback.html','Feedback'],['scan.html','Scan QR'],...(isMgr()?[['admin.html','Admin']]:[])];
+  const items=[['index.html','Assets'],['reports.html','Reports'],['requests.html','Requests'],['feedback.html','Feedback'],['scan.html','Scan QR'],['account.html','My account'],...(isMgr()?[['admin.html','Admin']]:[])];
+  const ICON={'index.html':'grid','reports.html':'flag','requests.html':'clip','feedback.html':'star','scan.html':'qr','account.html':'user','admin.html':'shield'};
   const kids=[...document.body.childNodes].filter(n=>n.nodeName!=='SCRIPT');
   const wrap=document.createElement('div');wrap.className='wrap';
   wrap.innerHTML=`<header class="hdr"><a class="logo" href="index.html">${LOGO}<span><b>UniCore</b><small>Campus assets and reports</small></span></a>
@@ -129,8 +130,9 @@ function initNav(active){
      <div class="dd" id="dd" hidden><div class="who"><b>${esc(user.full_name||'')}</b><div class="meta">${esc(user.anon_name||'')} ${badge(user.role)}</div></div>
       <a href="account.html#profile">${ic('user',16)} Profile</a><a href="account.html#msgs">${ic('mail',16)} Messages</a><a href="account.html#notes">${ic('bell',16)} Notifications</a>
       <button id="tm"></button><button onclick="logout()">${ic('logout',16)} Log out</button></div></div></div></header>
-   <nav class="menu">${items.map(i=>`<a href="${i[0]}" class="${i[0]===active?'on':''}">${i[1]}</a>`).join('')}</nav>`;
-  kids.forEach(n=>wrap.appendChild(n));
+   <div class="shell"><nav class="side" aria-label="Main menu"><div class="me">${av(user.full_name,user.avatar,56)}<b id="sd_name">${esc(user.full_name||'')}</b><div class="meta" id="sd_id">ID no. ${esc(user.id_number||'')}</div>${badge(user.role)}<div class="meta fixed">Name and ID number cannot be changed</div></div>
+    ${items.map(i=>`<a href="${i[0]}" class="${i[0]===active?'on':''}">${ic(ICON[i[0]]||'grid',18)} <span>${i[1]}</span></a>`).join('')}</nav><div class="content" id="content"></div></div>`;
+  const content=wrap.querySelector('#content');kids.forEach(n=>content.appendChild(n));
   document.body.prepend(wrap);
   const theme=()=>{const d=document.documentElement.dataset.theme==='dark';$('#tm').innerHTML=ic(d?'sun':'moon',16)+(d?' Light mode':' Dark mode')};theme();
   $('#tm').onclick=()=>{const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;localStorage.theme=t;theme()};
@@ -138,7 +140,7 @@ function initNav(active){
   const gs=$('#gs');
   gs.addEventListener('input',()=>{if(window.searchHook)window.searchHook(gs.value)});
   gs.addEventListener('keydown',e=>{if(e.key==='Enter'&&!window.searchHook)location.href='index.html?q='+encodeURIComponent(gs.value)});
-  api('/api/me').then(d=>{if(!d.user){logout();return}const o=user.role;user={...user,role:d.user.role,full_name:d.user.full_name,anon_name:d.user.anon_name,avatar:d.user.avatar};localStorage.setItem('user',JSON.stringify(user));if(o!==user.role)location.reload()}).catch(()=>{});
+  api('/api/me').then(d=>{if(!d.user){logout();return}const o=user.role;user={...user,id_number:d.user.id_number,role:d.user.role,full_name:d.user.full_name,anon_name:d.user.anon_name,avatar:d.user.avatar};localStorage.setItem('user',JSON.stringify(user));const sid=$('#sd_id');if(sid)sid.textContent='ID no. '+(d.user.id_number||'');if(o!==user.role)location.reload()}).catch(()=>{});
   api('/api/notifications').then(d=>{if(d.unread){$('#nc').hidden=false;$('#nc').textContent=d.unread}}).catch(()=>{});
   return true;
 }

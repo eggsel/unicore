@@ -14,7 +14,7 @@ async function loadProfile(){
   const p=await api('/api/profile');
   $('#p-profile').innerHTML=`<div class="card"><div class="row">${av(p.anon_name,p.avatar,72)}<div><h2 style="margin:0">${esc(p.full_name)} ${badge(p.role)}</h2><div class="meta">ID ${esc(p.id_number)} · ${p.reports} report${p.reports===1?'':'s'} filed</div></div></div>
   <p>Your anonymous username: <b>${esc(p.anon_name)}</b><br><span class="meta">Reports and feedback show this name. Borrowing and bookings use your real name. Private messages use your real name.</span></p>
-  <label class="meta">Full name</label><input id="fn" value="${esc(p.full_name)}"><label class="meta">Department / program</label><input id="fd" value="${esc(p.department)}"><label class="meta">Short bio</label><textarea id="fb" rows="2">${esc(p.bio)}</textarea>
+  <label class="meta">Full name (cannot be changed)</label><input value="${esc(p.full_name)}" disabled><label class="meta">ID number (cannot be changed)</label><input value="${esc(p.id_number)}" disabled><div class="hint">Your name and ID number are fixed after registration. Ask an administrator if one of them is wrong.</div><label class="meta">Department / program</label><input id="fd" value="${esc(p.department)}"><label class="meta">Short bio</label><textarea id="fb" rows="2">${esc(p.bio)}</textarea>
   <div class="meta">Avatar color</div><div class="row" id="sw">${PAL.map((c,i)=>`<button type="button" class="sw ${'c'+i===p.avatar?'on':''}" data-v="c${i}" style="background:${c}" aria-label="Color ${i+1}"></button>`).join('')}</div>
   <label class="meta" style="display:block;margin-top:10px"><input type="checkbox" id="fe" style="width:auto" ${p.email_notify?'checked':''}> Email me about updates (reports, requests, approvals)</label>
   <button style="margin-top:8px" onclick="saveProfile()">Save profile</button></div>
@@ -22,8 +22,8 @@ async function loadProfile(){
   <p class="meta">To change your password we email a secure link to this address. Open the link to choose a new password.</p><button onclick="pwLink()">Email me a password change link</button></div>`;
 }
 const cur=()=>($('#sw .on')||{dataset:{v:'c0'}}).dataset.v;
-const saveProfile=()=>run(async()=>{await api('/api/profile',{method:'PUT',body:{full_name:$('#fn').value,department:$('#fd').value,bio:$('#fb').value,avatar:cur(),email_notify:$('#fe').checked}});
-  user.avatar=cur();user.full_name=$('#fn').value;localStorage.setItem('user',JSON.stringify(user));toast('Profile saved');loadProfile()});
+const saveProfile=()=>run(async()=>{await api('/api/profile',{method:'PUT',body:{department:$('#fd').value,bio:$('#fb').value,avatar:cur(),email_notify:$('#fe').checked}});
+  user.avatar=cur();localStorage.setItem('user',JSON.stringify(user));toast('Profile saved');loadProfile()});
 const pwLink=()=>run(async()=>toast((await api('/api/auth/request-password-change',{method:'POST',body:{}})).message));
 const dirD=debounce(()=>run(dir),300);
 async function dir(){const q=$('#ms').value;if(!q){$('#dir').innerHTML='';return}const u=await api('/api/directory?q='+encodeURIComponent(q));
