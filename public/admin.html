@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniCore · Admin</title><link rel="stylesheet" href="style.css"><script>if(!localStorage.getItem('token'))location.replace('login.html?next='+encodeURIComponent(location.pathname.split('/').pop()+location.search+location.hash))</script></head><body>
 <main class="one"><div class="card tabs" id="tabs"></div>
-<div class="pane" id="p-ov"><div class="stats" id="stats"></div><div class="card" style="margin-top:12px"><div id="c1"></div></div><div class="card"><div id="c2"></div></div><div class="card"><div id="c3"></div></div><div class="card"><div id="c4"></div></div><div class="card"><h3>Alerts</h3><div id="al"></div></div></div>
+<div class="pane" id="p-ov"><div class="stats" id="stats"></div><div class="card" style="margin-top:12px"><div id="c1"></div></div><div class="card"><div id="c2"></div></div><div class="card"><div id="c3"></div></div><div class="card"><div id="c4"></div></div><div class="card"><h3>Alerts</h3><div id="al"></div></div><div class="card" id="mailcard" hidden></div></div>
 <div class="pane card" id="p-ap" hidden><h3>Registrations waiting for approval</h3><p class="meta">Only people who verified their email can be approved. Approving creates their anonymous username.</p><div class="scroll"><table id="t-ap"></table></div></div>
 <div class="pane card" id="p-us" hidden><h3>All users</h3><div class="scroll"><table id="t-us"></table></div></div>
 <div class="pane card" id="p-de" hidden><h3>Departments</h3><p class="meta">Reports about an asset with no manager go to its department head.</p><div class="scroll"><table id="t-de"></table></div><h4>Add department</h4><div class="row"><input id="dn" placeholder="Name"><input id="dd" placeholder="Description"><button onclick="addDept()">Add</button></div></div>
@@ -23,18 +23,25 @@ function show(t){curTab=t;$$('#tabs button').forEach(b=>b.className=b.dataset.t=
 const act=(url,method,body,done)=>run(async()=>{const d=await api(url,{method,body});toast(d.message||'Done');done()});
 const bars=(el,title,rows)=>{const m=Math.max(1,...rows.map(r=>+r.n));$(el).innerHTML=`<b>${title}</b>`+(rows.map(r=>`<div class="bar"><span>${esc(String(r.label??'-').replace(/_/g,' '))}</span><div><i style="width:${r.n/m*100}%"></i></div><b>${r.n}</b></div>`).join('')||'<div class="meta">No data yet</div>')};
 async function loadOv(){
-  const [s,c,a]=await Promise.all([api('/api/admin/stats'),api('/api/admin/charts'),api('/api/alerts')]);
+  mailCard();const [s,c,a]=await Promise.all([api('/api/admin/stats'),api('/api/admin/charts'),api('/api/alerts')]);
   $('#stats').innerHTML=[['Users',s.users],['Awaiting approval',s.pending],['Assets',s.assets],['Open reports',s.open_reports],['Urgent reports',s.urgent_reports],['Open violations',s.violations],['Banned',s.banned]].map(([k,v])=>`<div class="stat"><b>${v}</b>${k}</div>`).join('');
   bars('#c1','Assets by status',c.assets);bars('#c2','Reports by status',c.reports);bars('#c3','Reports by category',c.categories);bars('#c4','Top rated assets and services (average stars)',c.ratings);
   $('#al').innerHTML=[...a.maintenance.map(x=>`${ic('tool',14)} Maintenance due: <b>${esc(x.name)}</b>`),...a.lowStock.map(x=>`${ic('trend',14)} Low stock: <b>${esc(x.name)}</b> (${x.qty})`),...a.overdue.map(x=>`${ic('clock',14)} Overdue: <b>${esc(x.name)}</b> - ${esc(x.full_name)}`)].map(t=>`<div>${t}</div>`).join('')||'<div class="meta">All clear</div>';
 }
+async function mailCard(){
+  $('#mailcard').hidden=!isAdmin;if(!isAdmin)return;
+  $('#mailcard').innerHTML=`<h3>Email</h3><p class="meta">Verification and password-reset emails need working email settings. Send yourself a test to see exactly what is wrong.</p><button onclick="mailTest()">Send a test email to me</button><div id="mailres" style="margin-top:10px"></div>`}
+const mailTest=()=>run(async()=>{$('#mailres').textContent='Sending...';const r=await api('/api/admin/mail-test',{method:'POST',body:{}});
+  const yes=v=>v?'yes':'<b>no</b>';
+  $('#mailres').innerHTML=`<div class="meta">Host: <b>${esc(r.smtp_host||'(empty)')}</b> · Port: <b>${esc(r.smtp_port)}</b> · Username set: ${yes(r.user_set)} · Password set: ${yes(r.pass_set)} · From: <b>${esc(r.mail_from||'(empty)')}</b> · Links point to: <b>${esc(r.base_url)}</b></div>
+   <p>${r.ok?`${ic('check',16)} <b>Sent to ${esc(r.to)}.</b> Check the inbox and the spam folder.`:`<b>Failed${r.step?' ('+esc(r.step)+')':''}:</b> ${esc(r.error)}`}</p>`});
 const setU=(id,body)=>act('/api/admin/users/'+id,'PATCH',body,()=>show(curTab));
 const ROLES=['student','faculty','staff','custodian','moderator','admin'];
 const roleSel=x=>`<select onchange="roleChange(${x.id},this)">${ROLES.map(r=>`<option ${r===x.role?'selected':''}>${r}</option>`).join('')}</select>`;
 const roleChange=(id,el)=>{if(confirm('Change this account to the role "'+el.value+'"? This changes what they can see and do.'))setU(id,{role:el.value});else show(curTab)};
 async function loadAp(){const u=(await api('/api/admin/users')).filter(x=>x.status==='pending');
   tbl('#t-ap',[['ID number',x=>esc(x.id_number)],['Name',x=>esc(x.full_name)],['Email',x=>esc(x.email)+' '+(x.email_verified?chip('verified','s-approved'):chip('not verified','s-pending'))],['Role',x=>isAdmin?roleSel(x):badge(x.role)],['Dept',x=>esc(x.department)],['Applied',x=>fmt(x.created_at)],
-   ['',x=>`<button class="sm" ${x.email_verified?'':'disabled title="Email not verified yet"'} onclick="setU(${x.id},{status:'approved'})">Approve</button> <button class="sm danger" onclick="setU(${x.id},{status:'rejected'})">Reject</button>`]],u,'No pending registrations')}
+   ['',x=>`${x.email_verified?'':`<button class="sm ghost" onclick="setU(${x.id},{email_verified:true})">Mark email verified</button> `}<button class="sm" ${x.email_verified?'':'disabled title="Verify the email first"'} onclick="setU(${x.id},{status:'approved'})">Approve</button> <button class="sm danger" onclick="setU(${x.id},{status:'rejected'})">Reject</button>`]],u,'No pending registrations')}
 async function loadUs(){const u=await api('/api/admin/users');
   tbl('#t-us',[['ID number',x=>esc(x.id_number)],['Name',x=>esc(x.full_name)],['Email',x=>esc(x.email)],['Anonymous',x=>esc(x.anon_name||'-')],
    ['Role',x=>isAdmin&&x.id!==user.id?roleSel(x):badge(x.role)],

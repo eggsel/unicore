@@ -10,6 +10,8 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     const isMgr = (u, a) => MGR.includes(u.role) || a.manager_id === u.id;
     const getAsset = async id => (await db.query('SELECT * FROM assets WHERE id = ?', [id]))[0][0];
     const dq = async (sql, p) => (await db.query(sql, p))[0];
+    const APP_TZ = process.env.APP_TZ || 'Asia/Manila'; // times inside notifications are written in this time zone
+    const fmtTime = t => new Date(t).toLocaleString('en-PH', { timeZone: APP_TZ, dateStyle: 'medium', timeStyle: 'short' });
     const CODE_RE = /^[A-Z0-9][A-Z0-9-]{1,28}$/;
     const BAD_IMG = 'That photo link is not valid. Upload a JPG, PNG, WEBP or GIF, or paste an https:// link that ends in .jpg, .png or .webp.';
 
@@ -108,6 +110,11 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         const status = STATUSES.includes(b.status) ? b.status : 'Available';
         const qty = MULTI.includes(type) ? (b.quantity === undefined || b.quantity === '' ? 1 : parseInt(b.quantity, 10)) : 1;
         if (!(qty >= 1 && qty <= 9999)) return E(res, 400, 'Quantity must be a whole number from 1 to 9999');
+        let bd = null; // standard borrow duration in days (a book: 7, a microscope: 1). Empty = the borrower picks a return date.
+        if (type === 'equipment' && b.borrow_days !== undefined && b.borrow_days !== null && b.borrow_days !== '') {
+            bd = parseInt(b.borrow_days, 10);
+            if (!(bd >= 1 && bd <= 365)) return E(res, 400, 'Borrow duration must be from 1 to 365 days');
+        }
         let image = null;
         if (b.image_url) { image = cleanImage(b.image_url); if (!image) return E(res, 400, BAD_IMG); }
         let code = b.code && String(b.code).trim().toUpperCase();
@@ -116,8 +123,8 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         } else code = await nextAssetCode(type);
         const [dup] = await db.query('SELECT id FROM assets WHERE code = ?', [code]);
         if (dup.length) return E(res, 409, `The ID ${code} is already used`);
-        const [r] = await db.query('INSERT INTO assets (code, name, type, location, status, department_id, manager_id, maintenance_interval_days, next_maintenance, image_url, quantity) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-            [code, String(b.name).trim().slice(0, 120), type, (b.location || '').slice(0, 120), status, b.department_id || null, b.manager_id || null, b.maintenance_interval_days || null, b.next_maintenance || null, image, qty]);
+        const [r] = await db.query('INSERT INTO assets (code, name, type, location, status, department_id, manager_id, maintenance_interval_days, next_maintenance, image_url, quantity, borrow_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            [code, String(b.name).trim().slice(0, 120), type, (b.location || '').slice(0, 120), status, b.department_id || null, b.manager_id || null, b.maintenance_interval_days || null, b.next_maintenance || null, image, qty, bd]);
         await notify(b.manager_id, `You were assigned to manage ${b.name}`, 'index.html');
         await audit(req.user, 'create', 'asset', r.insertId, `${code} ${b.name} x${qty}`);
         res.status(201).json({ id: r.insertId, code });
@@ -128,7 +135,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         if (!a) return E(res, 404, 'Not found');
         const full = MGR.includes(req.user.role), own = a.manager_id === req.user.id;
         if (!full && !own) return E(res, 403, 'Not allowed');
-        const allowed = full ? ['status', 'name', 'type', 'code', 'location', 'department_id', 'manager_id', 'next_maintenance', 'maintenance_interval_days', 'image_url', 'quantity'] : ['status'];
+        const allowed = full ? ['status', 'name', 'type', 'code', 'location', 'department_id', 'manager_id', 'next_maintenance', 'maintenance_interval_days', 'image_url', 'quantity', 'borrow_days'] : ['status'];
         const u = {};
         for (const k of allowed) if (req.body[k] !== undefined) u[k] = req.body[k] === '' ? null : req.body[k];
         if (!Object.keys(u).length) return E(res, 400, 'Nothing to update');
@@ -152,6 +159,11 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
             if (n < need) return E(res, 400, `${need} unit(s) are reserved, borrowed or booked at the same time. Quantity cannot go below that.`);
             u.quantity = n;
         }
+        if ('borrow_days' in u && u.borrow_days !== null) {
+            u.borrow_days = parseInt(u.borrow_days, 10);
+            if (!(u.borrow_days >= 1 && u.borrow_days <= 365)) return E(res, 400, 'Borrow duration must be from 1 to 365 days');
+        }
+        if (type !== 'equipment' && ('type' in u || 'borrow_days' in u)) u.borrow_days = null; // only borrowable items have one
         const keys = Object.keys(u);
         await db.query(`UPDATE assets SET ${keys.map(k => k + ' = ?').join(', ')}, updated_at = NOW() WHERE id = ?`, [...keys.map(k => u[k]), a.id]);
         if (type === 'equipment' && 'quantity' in u && !('status' in u)) await syncStatus(a.id);
@@ -220,9 +232,14 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
     app.post('/api/loans', wrap(async (req, res) => {
         const a = await getAsset(req.body.asset_id);
         if (!a || a.type !== 'equipment' || a.status !== 'Available') return E(res, 400, 'This item is not available');
-        const due = String(req.body.due_date || '');
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || isNaN(new Date(due))) return E(res, 400, 'A valid return date is required');
-        if (due < new Date(Date.now() - 864e5).toISOString().slice(0, 10)) return E(res, 400, 'The return date cannot be in the past');
+        let due = String(req.body.due_date || '');
+        if (a.borrow_days) { // fixed borrow duration (e.g. a book: 7 days): the due date is worked out here, not chosen
+            const today = new Date().toLocaleDateString('en-CA', { timeZone: APP_TZ }); // YYYY-MM-DD in the campus time zone
+            due = new Date(new Date(today + 'T00:00:00Z').getTime() + a.borrow_days * 864e5).toISOString().slice(0, 10);
+        } else {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || isNaN(new Date(due))) return E(res, 400, 'A valid return date is required');
+            if (due < new Date(Date.now() - 864e5).toISOString().slice(0, 10)) return E(res, 400, 'The return date cannot be in the past');
+        }
         const [od] = await db.query("SELECT id FROM loans WHERE user_id = ? AND status = 'checked_out' AND due_date < CURRENT_DATE", [req.user.id]);
         if (od.length) return E(res, 400, 'You have overdue equipment. Please return it before borrowing again.');
         const [mine] = await db.query("SELECT id FROM loans WHERE user_id = ? AND asset_id = ? AND status IN ('requested','checked_out')", [req.user.id, a.id]);
@@ -239,7 +256,7 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
         });
         if (out.err) return E(res, 400, out.err);
         await notify(a.manager_id, `${req.user.full_name} requested ${a.name}`, 'requests.html');
-        res.status(201).json({ id: out.id, code, message: 'Request sent. Show the QR code to the custodian to receive the item.' });
+        res.status(201).json({ id: out.id, code, due_date: due, message: `Request sent. It is due back on ${due}. Show the QR code to the custodian to receive the item.` });
     }));
     const scope = (req, alias) => {
         const all = MGR.includes(req.user.role);
@@ -308,13 +325,18 @@ module.exports = ({ app, db, requireRole, clean, notify, audit, wrap, E, BASE_UR
                 .map(b => ({ s: new Date(b.start_time).getTime(), e: new Date(b.end_time).getTime() }));
             let s = new Date(start_time).getTime(), e = new Date(end_time).getTime(), moved = false;
             if (bkPeak(live, s, e) >= qty) { // that time is full: no free unit
-                if (!auto_arrange) return { err: qty > 1 ? `All ${qty} are already booked for that time` : 'That time slot is already taken' };
+                if (!auto_arrange) return { err: qty > 1 ? `All ${qty} are already booked for that time` : 'That time slot is already taken', next: bkFirstFit(live, qty, s, e - s) };
                 const dur = e - s; s = bkFirstFit(live, qty, s, dur); e = s + dur; moved = true; // move to the next time a unit is free
             }
             const [row] = await q('INSERT INTO bookings (code, asset_id, user_id, start_time, end_time, purpose) VALUES (?,?,?,?,?,?) RETURNING id', [code, a.id, req.user.id, new Date(s), new Date(e), (purpose || '').slice(0, 255)]);
             return { id: row.id, moved, start: new Date(s).toISOString(), end: new Date(e).toISOString() };
         });
-        if (out.err) return E(res, 409, out.err);
+        if (out.err) { // nothing free then: tell the user (a notification they can reopen later) and when the next free time is
+            const tip = out.next ? ` The next free time is ${fmtTime(out.next)}.` : '';
+            await notify(req.user.id, `${a.name}: ${out.err}.${tip}`.slice(0, 250), `index.html?asset=${a.id}&do=book`);
+            return E(res, 409, `${out.err}.${tip}`, { next_free: out.next ? new Date(out.next).toISOString() : null });
+        }
+        if (out.moved) await notify(req.user.id, `${a.name}: ${fmtTime(start_time)} was full, so your booking was moved to ${fmtTime(out.start)} - ${fmtTime(out.end)}.`.slice(0, 250), 'requests.html');
         await notify(a.manager_id, `${req.user.full_name} requested to book ${a.name}`, 'requests.html');
         res.status(201).json({ id: out.id, code, moved: out.moved, start_time: out.start, end_time: out.end,
             message: out.moved ? 'That time was already full, so your booking was moved to the next free time. Show the QR code when you arrive.' : 'Booking requested. Show the QR code when you arrive.' });

@@ -144,7 +144,7 @@ async function useToken(raw, type) {
 }
 async function sendVerification(u) {
     const link = `${BASE_URL}/email.html?mode=verify&token=${await makeToken(u.id, 'verify', 48)}`;
-    await mail.send(u.email, 'Verify your UniCore email', `Hello ${u.full_name},\n\nConfirm your email address to finish creating your UniCore account:\n${link}\n\nThe link works for 48 hours. After that, an admin must approve your account before you can log in.`, null, true);
+    return await mail.send(u.email, 'Verify your UniCore email', `Hello ${u.full_name},\n\nConfirm your email address to finish creating your UniCore account:\n${link}\n\nThe link works for 48 hours. After that, an admin must approve your account before you can log in.`, null, true);
 }
 async function sendReset(u) {
     const link = `${BASE_URL}/email.html?mode=reset&token=${await makeToken(u.id, 'reset', 1)}`;
@@ -162,8 +162,12 @@ app.post('/api/register', limiter(30, 900000), wrap(async (req, res) => {
     try {
         const [r] = await db.query('INSERT INTO users (id_number, email, full_name, department, password_hash, role) VALUES (?, ?, ?, ?, ?, ?)',
             [id_number.trim(), email.trim().toLowerCase(), full_name.trim(), (department || '').slice(0, 100), await bcrypt.hash(password, 10), role]);
-        await sendVerification({ id: r.insertId, email: email.trim().toLowerCase(), full_name: full_name.trim() }).catch(e => console.error('verification email failed:', e.message));
-        res.status(201).json({ success: true, message: 'Account created. Check your email to verify your address; then an admin will approve your account.' });
+        let sent = false;
+        try { sent = await sendVerification({ id: r.insertId, email: email.trim().toLowerCase(), full_name: full_name.trim() }); }
+        catch (e) { console.error('verification email failed:', mail.explain(e)); }
+        res.status(201).json({ success: true, email_sent: sent, message: sent
+            ? 'Account created. Check your email to verify your address; then an admin will approve your account.'
+            : 'Account created, but the verification email could not be sent. Ask an administrator to verify your email, or use "Send the verification link again" on the login page later.' });
     } catch (e) {
         if (e.code === '23505') return E(res, 409, /email/.test(e.constraint || e.detail || '') ? 'That email is already registered' : 'That ID number is already registered');
         throw e;
@@ -480,11 +484,16 @@ app.get('/api/admin/users', requireRole('admin', 'moderator'), wrap(async (req, 
     res.json(rows);
 }));
 app.patch('/api/admin/users/:id', requireRole('admin', 'moderator'), wrap(async (req, res) => {
-    const { role, status } = req.body;
+    const { role, status, email_verified } = req.body;
     const [rows] = await db.query('SELECT id, role, anon_name, email_verified FROM users WHERE id = ?', [req.params.id]);
     if (!rows.length) return E(res, 404, 'User not found');
     if (Number(req.params.id) === req.user.id) return E(res, 400, "You can't change your own account here");
     if (rows[0].role === 'admin' && req.user.role !== 'admin') return E(res, 403, 'Not allowed');
+    if (email_verified === true && !rows[0].email_verified) {
+        await db.query('UPDATE users SET email_verified = true WHERE id = ?', [req.params.id]);
+        rows[0].email_verified = true;
+        await audit(req.user, 'verify_email', 'user', +req.params.id, 'email marked verified by staff');
+    }
     if (role !== undefined) {
         if (req.user.role !== 'admin') return E(res, 403, 'Only admins can change roles');
         if (!ALL_ROLES.includes(role)) return E(res, 400, 'Invalid role');
@@ -539,6 +548,11 @@ const csv = rows => {
     const q = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
     return [cols.join(','), ...rows.map(r => cols.map(c => q(r[c] instanceof Date ? r[c].toISOString() : r[c])).join(','))].join('\n') + '\n';
 };
+app.post('/api/admin/mail-test', requireRole('admin'), limiter(6, 900000, req => req.user.id), wrap(async (req, res) => {
+    const info = { smtp_host: process.env.SMTP_HOST || '', smtp_port: process.env.SMTP_PORT || '587', user_set: !!process.env.SMTP_USER, pass_set: !!process.env.SMTP_PASS,
+        mail_from: process.env.MAIL_FROM || process.env.SMTP_USER || '', base_url: BASE_URL };
+    res.json({ ...info, to: req.user.email, ...(await mail.test(req.user.email)) });
+}));
 app.get('/api/admin/export/:what', requireRole('admin', 'moderator', 'custodian'), wrap(async (req, res) => {
     const Q = {
         assets: 'SELECT a.code, a.name, a.type, a.status, a.location, d.name AS department, a.next_maintenance FROM assets a LEFT JOIN departments d ON d.id = a.department_id ORDER BY a.code',

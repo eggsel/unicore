@@ -33,7 +33,7 @@ go($('#b1'),'#e1',async()=>{lastEmail=$('#li').value;const d=await api('/api/log
   localStorage.setItem('token',d.token);localStorage.setItem('user',JSON.stringify(d.user));location.replace(next)});
 go($('#b2'),'#e2',async()=>{if($('#rp').value!==$('#rp2').value)throw new Error('Passwords do not match');
   const d=await api('/api/register',{method:'POST',body:{id_number:$('#rid').value,email:$('#re').value,full_name:$('#rn').value,department:$('#rd').value,role:$('#rr').value,password:$('#rp').value}});
-  $('#v-register').innerHTML=`<h2>Check your email</h2><p>${esc(d.message)}</p><p class="meta">We sent a link to <b>${esc($('#re').value)}</b>. It can take a minute. Look in spam too.</p><button onclick="location.reload()">Back to log in</button>`});
+  $('#v-register').innerHTML=`<h2>${d.email_sent===false?'Account created':'Check your email'}</h2><p>${esc(d.message)}</p>${d.email_sent===false?'':`<p class="meta">We sent a link to <b>${esc($('#re').value)}</b>. It can take a minute. Look in spam too.</p>`}<button onclick="location.reload()">Back to log in</button>`});
 go($('#b3'),'#e3',async()=>{const d=await api('/api/auth/forgot',{method:'POST',body:{email:$('#fe').value}});$('#e3').style.color='var(--ok)';$('#e3').textContent=d.message});
 async function resend(){const e=prompt('Email address to verify:',lastEmail.includes('@')?lastEmail:'');if(!e)return;try{toast((await api('/api/auth/resend-verification',{method:'POST',body:{email:e}})).message)}catch(x){toast(x.message)}}
 document.addEventListener('keydown',e=>{if(e.key==='Enter'){const v=['login','register','forgot'].find(x=>!$('#v-'+x).hidden);({login:'b1',register:'b2',forgot:'b3'})[v]&&$('#'+({login:'b1',register:'b2',forgot:'b3'})[v]).click()}});
